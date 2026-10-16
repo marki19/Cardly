@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, Text, StyleSheet, Pressable, Platform, Image, Dimensions } from 'react-native';
+import { View, Text, StyleSheet, Pressable, Platform, Image, Dimensions, Alert } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useSettings } from '../context/SettingsContext';
 import { Feather } from '@expo/vector-icons';
@@ -75,6 +75,7 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
         provider: 'google',
         options: {
           redirectTo: redirectUrl,
+          skipBrowserRedirect: true,
         },
       });
       
@@ -82,14 +83,25 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
       
       if (data?.url) {
         const result = await WebBrowser.openAuthSessionAsync(data.url, redirectUrl);
-        if (result.type === 'success') {
-          // Auth was successful, session should be automatically picked up by Supabase client
+        if (result.type === 'success' && result.url) {
+          const urlObj = new URL(result.url);
+          const rawHash = urlObj.hash ? urlObj.hash.substring(1) : '';
+          const params = new URLSearchParams(rawHash || urlObj.search);
+          const access_token = params.get('access_token');
+          const refresh_token = params.get('refresh_token');
+          const code = params.get('code');
+
+          if (access_token && refresh_token) {
+            await supabase.auth.setSession({ access_token, refresh_token });
+          } else if (code) {
+            await supabase.auth.exchangeCodeForSession(code);
+          }
           onLogin();
         }
       }
-    } catch (error) {
+    } catch (error: any) {
       console.error('Google login error:', error);
-      // Fallback or show alert
+      Alert.alert('Google Login Error', error?.message || 'Google login failed.');
     }
   };
 
@@ -135,8 +147,9 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
         }
       }
       onLogin();
-    } catch (error) {
+    } catch (error: any) {
       console.error('Guest login error:', error);
+      Alert.alert('Guest Login Error', error?.message || 'Failed to start guest session.');
     }
   };
 
