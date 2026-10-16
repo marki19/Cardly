@@ -156,8 +156,9 @@ Deno.serve(async (req) => {
     // Vision AI Path (Gemini only)
     if (includeImages && fileName.endsWith(".pdf")) {
       try {
+        const geminiKey = Deno.env.get("GEMINI_API_KEY1") || Deno.env.get("GEMINI_API_KEY") || Deno.env.get("GEMINI_API_KEY3");
         const base64Pdf = btoa(String.fromCharCode(...new Uint8Array(arrayBuffer)));
-        const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${Deno.env.get("GEMINI_API_KEY")}`;
+        const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${geminiKey}`;
         
         const response = await fetch(geminiUrl, {
           method: "POST",
@@ -186,7 +187,7 @@ Deno.serve(async (req) => {
         
         flashcardsJson = data.candidates?.[0]?.content?.parts?.[0]?.text;
         if (!flashcardsJson) throw new Error("Gemini returned empty content");
-        successfulProvider = { name: 'Gemini Vision', modelName: 'gemini-3.8-flash' };
+        successfulProvider = { name: 'Gemini Vision', modelName: 'gemini-1.5-flash' };
       } catch (e: any) {
         errors.push(`[Vision AI (Gemini) Failed]: ${e.message}`);
       }
@@ -217,41 +218,98 @@ Deno.serve(async (req) => {
     // Standard Text Fallback Loop
     if (!flashcardsJson) {
       const providers = [
-        { 
-          name: "Gemini (Google AI Studio)", 
-          apiKey: Deno.env.get("GEMINI_API_KEY"), 
-          baseURL: "https://generativelanguage.googleapis.com/v1beta/openai/", 
-          modelName: "gemini-3.8-flash" 
-        },
+        // 1. Groq (High speed, 70B & 8B)
         { 
           name: "Groq 1 (Llama 3.3 70B)", 
-          apiKey: Deno.env.get("GROQ_API_KEY"), 
+          apiKey: Deno.env.get("GROQ_API_KEY1") || Deno.env.get("GROQ_API_KEY"), 
           baseURL: "https://api.groq.com/openai/v1", 
           modelName: "llama-3.3-70b-versatile" 
         },
         { 
-          name: "Groq 2 (Llama 3.3 8B)", 
+          name: "Groq 2 (Llama 3.3 70B)", 
           apiKey: Deno.env.get("GROQ_API_KEY2"), 
           baseURL: "https://api.groq.com/openai/v1", 
-          modelName: "llama-3.3-8b-instant" 
+          modelName: "llama-3.3-70b-versatile" 
         },
         { 
-          name: "OpenRouter Free 1 (Gemma 4 31B)", 
+          name: "Groq 3 (Llama 3.1 8B)", 
+          apiKey: Deno.env.get("GROQ_API_KEY3"), 
+          baseURL: "https://api.groq.com/openai/v1", 
+          modelName: "llama-3.1-8b-instant" 
+        },
+
+        // 2. Mistral AI (33k context safe - chunk is 15k chars)
+        {
+          name: "Mistral 1 (Small)",
+          apiKey: Deno.env.get("MISTRAL_API_KEY1"),
+          baseURL: "https://api.mistral.ai/v1",
+          modelName: "mistral-small-latest"
+        },
+        {
+          name: "Mistral 2 (Small)",
+          apiKey: Deno.env.get("MISTRAL_API_KEY2"),
+          baseURL: "https://api.mistral.ai/v1",
+          modelName: "mistral-small-latest"
+        },
+        {
+          name: "Mistral 3 (Codestral/Small)",
+          apiKey: Deno.env.get("MISTRAL_API_KEY3"),
+          baseURL: "https://api.mistral.ai/v1",
+          modelName: "mistral-small-latest"
+        },
+
+        // 3. Google Gemini
+        { 
+          name: "Gemini 1 (1.5 Flash)", 
+          apiKey: Deno.env.get("GEMINI_API_KEY1") || Deno.env.get("GEMINI_API_KEY"), 
+          baseURL: "https://generativelanguage.googleapis.com/v1beta/openai/", 
+          modelName: "gemini-1.5-flash" 
+        },
+        { 
+          name: "Gemini 3 (1.5 Flash)", 
+          apiKey: Deno.env.get("GEMINI_API_KEY3"), 
+          baseURL: "https://generativelanguage.googleapis.com/v1beta/openai/", 
+          modelName: "gemini-1.5-flash" 
+        },
+
+        // 4. NVIDIA NIM
+        {
+          name: "NVIDIA NIM 1 (Llama 3.3 70B)",
+          apiKey: Deno.env.get("NVIDIA_API_KEY1"),
+          baseURL: "https://integrate.api.nvidia.com/v1",
+          modelName: "meta/llama-3.3-70b-instruct"
+        },
+        {
+          name: "NVIDIA NIM 2 (Mistral Large)",
+          apiKey: Deno.env.get("NVIDIA_API_KEY2"),
+          baseURL: "https://integrate.api.nvidia.com/v1",
+          modelName: "mistralai/mistral-large-2-instruct"
+        },
+        {
+          name: "NVIDIA NIM 3 (Llama 3.3 70B)",
+          apiKey: Deno.env.get("NVIDIA_API_KEY3"),
+          baseURL: "https://integrate.api.nvidia.com/v1",
+          modelName: "meta/llama-3.3-70b-instruct"
+        },
+
+        // 5. OpenRouter Free
+        { 
+          name: "OpenRouter 1 (Llama 3.3 70B)", 
           apiKey: Deno.env.get("OPENROUTER_API_KEY1"), 
           baseURL: "https://openrouter.ai/api/v1", 
-          modelName: "google/gemma-4-31b-it:free"
+          modelName: "meta-llama/llama-3.3-70b-instruct:free"
         },
         { 
-          name: "OpenRouter Free 2 (Qwen 3.8 27B)", 
+          name: "OpenRouter 2 (Gemini 2.0 Flash Exp)", 
           apiKey: Deno.env.get("OPENROUTER_API_KEY2"), 
           baseURL: "https://openrouter.ai/api/v1", 
-          modelName: "qwen/qwen3.8-27b:free" 
+          modelName: "google/gemini-2.0-flash-exp:free" 
         },
         { 
-          name: "OpenRouter Free 3 (Nemotron 3 Super)", 
+          name: "OpenRouter 3", 
           apiKey: Deno.env.get("OPENROUTER_API_KEY3"), 
           baseURL: "https://openrouter.ai/api/v1", 
-          modelName: "nvidia/nemotron-3-super-120b-a12b:free" 
+          modelName: "meta-llama/llama-3.3-70b-instruct:free" 
         }
       ];
 
