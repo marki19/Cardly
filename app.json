@@ -1,0 +1,40 @@
+{
+  "expo": {
+    "name": " ",
+    "slug": "Cardly",
+    "version": "1.0.0",
+    "scheme": "cardly",
+    "orientation": "default",
+    "icon": "./assets/splash.jpg",
+    "splash": {
+      "image": "./assets/splash.jpg",
+      "resizeMode": "contain",
+      "backgroundColor": "#ffffff"
+    },
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true
+    },
+    "android": {
+      "softwareKeyboardLayoutMode": "pan",
+      "adaptiveIcon": {
+        "backgroundColor": "#E6F4FE",
+        "foregroundImage": "./assets/splash.jpg"
+      },
+      "predictiveBackGestureEnabled": false,
+      "package": "com.geyyb.cardly"
+    },
+    "web": {
+      "favicon": "./assets/splash.jpg"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "c7d40216-5fcd-4d6f-a4df-090defbf5b7f"
+      }
+    },
+    "owner": "geyyb",
+    "plugins": [
+      "expo-web-browser"
+    ]
+  }
+}
