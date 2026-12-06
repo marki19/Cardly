@@ -4,6 +4,7 @@ import { Feather } from '@expo/vector-icons';
 import { Calendar } from 'react-native-calendars';
 import { supabase } from '../lib/supabase';
 import { ThemePalette, useSettings } from '../context/SettingsContext';
+import { formatDollars } from '../utils/credits';
 
 interface UsageDetailScreenProps {
   theme: ThemePalette;
@@ -111,21 +112,21 @@ export const UsageDetailScreen: React.FC<UsageDetailScreenProps> = ({ theme, onC
           </View>
 
           <View style={{ marginTop: 20 }}>
-            <Text style={[styles.sectionTitle, { color: theme.text }]}>Spend Summary (Tokens)</Text>
+            <Text style={[styles.sectionTitle, { color: theme.text }]}>Spend Summary</Text>
             
             <View style={[styles.statRow, { backgroundColor: '#FFE9A6', borderColor: theme.border }]}>
               <Text style={styles.statLabel}>Selected Day ({selectedDate})</Text>
-              <Text style={styles.statValue}>{selectedDayUsage.toLocaleString()}</Text>
+              <Text style={styles.statValue}>{formatDollars(selectedDayUsage)}</Text>
             </View>
 
             <View style={[styles.statRow, { backgroundColor: '#C5E1A5', borderColor: theme.border }]}>
               <Text style={styles.statLabel}>Monthly ({currentMonth})</Text>
-              <Text style={styles.statValue}>{monthlyUsage.toLocaleString()}</Text>
+              <Text style={styles.statValue}>{formatDollars(monthlyUsage)}</Text>
             </View>
 
             <View style={[styles.statRow, { backgroundColor: '#B39DDB', borderColor: theme.border }]}>
               <Text style={styles.statLabel}>Yearly ({currentYear})</Text>
-              <Text style={styles.statValue}>{yearlyUsage.toLocaleString()}</Text>
+              <Text style={styles.statValue}>{formatDollars(yearlyUsage)}</Text>
             </View>
           </View>
 

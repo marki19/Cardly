@@ -14,16 +14,26 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useSettings } from '../context/SettingsContext';
 import { Feather } from '@expo/vector-icons';
-import * as WebBrowser from 'expo-web-browser';
-import { makeRedirectUri } from 'expo-auth-session';
+import {
+  GoogleSignin,
+  isCancelledResponse,
+  isSuccessResponse,
+  statusCodes,
+} from '@react-native-google-signin/google-signin';
 import { supabase } from '../lib/supabase';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
 import Svg, { Path } from 'react-native-svg';
+import { useFonts, ArchivoBlack_400Regular } from '@expo-google-fonts/archivo-black';
 import { CardlySplash } from '../components/CardlySplash';
 import { FlipStudyCard } from '../components/FlipStudyCard';
 
-WebBrowser.maybeCompleteAuthSession();
+const GOOGLE_WEB_CLIENT_ID = process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID;
+if (GOOGLE_WEB_CLIENT_ID) {
+  GoogleSignin.configure({
+    webClientId: GOOGLE_WEB_CLIENT_ID,
+  });
+}
 
 function GoogleIcon({ size = 22 }: { size?: number }) {
   return (
@@ -110,95 +120,76 @@ async function readGuestValue(key: string): Promise<string | null> {
 
 interface LoginScreenProps {
   onLogin: () => void;
+  skipSplash?: boolean;
 }
 
 type AuthLoading = 'google' | 'guest' | null;
 
-export function LoginScreen({ onLogin }: LoginScreenProps) {
+export function LoginScreen({ onLogin, skipSplash = false }: LoginScreenProps) {
   const { currentTheme: theme } = useSettings();
   const { width, height } = useWindowDimensions();
   const [authLoading, setAuthLoading] = React.useState<AuthLoading>(null);
-  const [showSplash, setShowSplash] = React.useState(true);
+  const [showSplash, setShowSplash] = React.useState(!skipSplash);
 
   // Two columns only when the left column can hold the flip card without
   // squeezing it. Smaller tablets and landscape phones get the stacked layout.
   const isWide = width >= 900;
   const isShort = height < 720;
   const showFlipCard = isWide || !isShort;
-  // Loaded once at the app root (App.tsx) so the splash and login share it.
-  const displayFont = 'ArchivoBlack_400Regular';
+  const [fontsLoaded] = useFonts({ ArchivoBlack_400Regular });
+  const displayFontStyle = fontsLoaded
+    ? { fontFamily: 'ArchivoBlack_400Regular', fontWeight: '400' as const }
+    : { fontWeight: '900' as const };
 
   const handleSplashDone = React.useCallback(() => setShowSplash(false), []);
 
   const handleGoogleLogin = async () => {
     if (authLoading) return;
+    if (!GOOGLE_WEB_CLIENT_ID) {
+      Alert.alert(
+        'Google Sign-In Setup',
+        'Set EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID in .env to your Google Web OAuth Client ID.'
+      );
+      return;
+    }
+
     setAuthLoading('google');
     try {
-      const redirectUrl = makeRedirectUri({
-        scheme: 'cardly',
-        path: '/auth/callback',
-      });
-      
-      const { data, error } = await supabase.auth.signInWithOAuth({
-        provider: 'google',
-        options: {
-          redirectTo: redirectUrl,
-          skipBrowserRedirect: true,
-        },
-      });
-      
-      if (error) throw error;
-      
-      if (data?.url) {
-        const result = await WebBrowser.openAuthSessionAsync(data.url, redirectUrl);
+      await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
+      const response = await GoogleSignin.signIn();
 
-        if (result.type !== 'success' || !result.url) {
-          // 'cancel' and 'dismiss' are normal user actions; anything else is a failure.
-          if (result.type !== 'cancel' && result.type !== 'dismiss') {
-            console.warn('Google login browser result:', result.type);
-            Alert.alert('Google Login Error', `Sign-in was not completed (${result.type}).`);
-          }
-          return;
-        }
-
-        const urlObj = new URL(result.url);
-        const rawHash = urlObj.hash ? urlObj.hash.substring(1) : '';
-        const params = new URLSearchParams(rawHash || urlObj.search);
-        // Supabase redirects here with error/error_description when account creation
-        // fails (for example, a broken trigger on auth.users). Surface it instead of
-        // pretending the login succeeded.
-        const oauthError = params.get('error_description') || params.get('error');
-
-        if (oauthError) {
-          console.error('Google OAuth callback error:', oauthError, params.get('error_code'));
-          Alert.alert('Google Login Error', oauthError);
-          return;
-        }
-
-        const access_token = params.get('access_token');
-        const refresh_token = params.get('refresh_token');
-        const code = params.get('code');
-
-        let sessionError: Error | null = null;
-        if (access_token && refresh_token) {
-          const { error: setSessionError } = await supabase.auth.setSession({ access_token, refresh_token });
-          sessionError = setSessionError;
-        } else if (code) {
-          const { error: exchangeError } = await supabase.auth.exchangeCodeForSession(code);
-          sessionError = exchangeError;
-        } else {
-          sessionError = new Error('Google sign-in returned no session. Check the Supabase redirect URL allowlist.');
-        }
-
-        if (sessionError) {
-          console.error('Google session exchange failed:', sessionError.message);
-          Alert.alert('Google Login Error', sessionError.message);
-          return;
-        }
-
-        onLogin();
+      if (isCancelledResponse(response)) {
+        return;
       }
+
+      if (!isSuccessResponse(response) || !response.data.idToken) {
+        Alert.alert('Google Login Error', 'Google sign-in did not return an ID token.');
+        return;
+      }
+
+      const { error } = await supabase.auth.signInWithIdToken({
+        provider: 'google',
+        token: response.data.idToken,
+      });
+
+      if (error) {
+        console.error('Supabase Google signInWithIdToken failed:', error.message);
+        Alert.alert('Google Login Error', error.message);
+        return;
+      }
+
+      onLogin();
     } catch (error: any) {
+      if (error?.code === statusCodes.SIGN_IN_CANCELLED) {
+        return;
+      }
+      if (error?.code === statusCodes.IN_PROGRESS) {
+        return;
+      }
+      if (error?.code === statusCodes.PLAY_SERVICES_NOT_AVAILABLE) {
+        Alert.alert('Google Login Error', 'Google Play Services is not available or outdated.');
+        return;
+      }
       console.error('Google login error:', error);
       Alert.alert('Google Login Error', error?.message || 'Google login failed.');
     } finally {
@@ -320,7 +311,8 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
                     style={[
                       styles.wordmark,
                       styles.wordmarkShadow,
-                      { color: theme.border, fontFamily: displayFont },
+                      displayFontStyle,
+                      { color: theme.accent },
                     ]}
                     accessibilityElementsHidden
                     importantForAccessibility="no-hide-descendants"
@@ -330,7 +322,8 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
                   <Text
                     style={[
                       styles.wordmark,
-                      { color: theme.text, fontFamily: displayFont },
+                      displayFontStyle,
+                      { color: theme.text },
                     ]}
                   >
                     CARDLY
@@ -377,7 +370,8 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
                 <Text
                   style={[
                     styles.authTitle,
-                    { color: theme.text, fontFamily: displayFont },
+                    displayFontStyle,
+                    { color: theme.text },
                     isShort && styles.authTitleShort,
                   ]}
                 >
@@ -400,10 +394,10 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
                         { backgroundColor: theme.accent, borderColor: theme.border },
                         pressed && !authLoading && styles.pressedEffect,
                         authLoading !== null &&
-                          authLoading !== 'google' && {
-                            backgroundColor: theme.primary,
-                            borderColor: `${theme.border}66`,
-                          },
+                        authLoading !== 'google' && {
+                          backgroundColor: theme.primary,
+                          borderColor: `${theme.border}66`,
+                        },
                       ]}
                     >
                       {authLoading === 'google' ? (
@@ -431,9 +425,9 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
                         { backgroundColor: theme.primary, borderColor: theme.border },
                         pressed && !authLoading && styles.pressedEffect,
                         authLoading !== null &&
-                          authLoading !== 'guest' && {
-                            borderColor: `${theme.border}66`,
-                          },
+                        authLoading !== 'guest' && {
+                          borderColor: `${theme.border}66`,
+                        },
                       ]}
                     >
                       {authLoading === 'guest' ? (
@@ -485,8 +479,8 @@ const styles = StyleSheet.create({
   },
   decorSquare: {
     position: 'absolute',
-    top: -76,
-    right: -58,
+    top: -118,
+    right: -76,
     width: 220,
     height: 220,
     borderWidth: 4,
@@ -592,8 +586,8 @@ const styles = StyleSheet.create({
   },
   wordmarkShadow: {
     position: 'absolute',
-    top: 3,
-    left: 3,
+    top: 4,
+    left: 4,
   },
   tagline: {
     fontSize: 14,

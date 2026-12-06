@@ -1,45 +1,93 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, StyleSheet, TextInput, Pressable, ScrollView, ActivityIndicator, Alert, Dimensions } from 'react-native';
+import { View, Text, StyleSheet, TextInput, Pressable, ScrollView, ActivityIndicator, Image } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { supabase } from '../lib/supabase';
 import { ThemePalette } from '../context/SettingsContext';
+import { NeoAlert } from '../components/NeoAlert';
+import { UserProfileModal, PublicProfileUser } from '../components/UserProfileModal';
 
 interface SearchScreenProps {
   theme: ThemePalette;
-  onOpenChat: (userId: string, otherUser: any) => void;
+  onOpenChat: (conversationId: string, otherUser: any) => void;
+  onFriendRequestsChanged?: () => void;
 }
 
-export const SearchScreen: React.FC<SearchScreenProps> = ({ theme, onOpenChat }) => {
+export const SearchScreen: React.FC<SearchScreenProps> = ({ theme, onOpenChat, onFriendRequestsChanged }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<any[]>([]);
+  const [suggestedUsers, setSuggestedUsers] = useState<any[]>([]);
   const [friendRequests, setFriendRequests] = useState<any[]>([]);
   const [friends, setFriends] = useState<string[]>([]); // Array of friend user IDs
   const [pendingSent, setPendingSent] = useState<string[]>([]); // Array of user IDs we sent requests to
   const [isSearching, setIsSearching] = useState(false);
   const [isLoadingRequests, setIsLoadingRequests] = useState(true);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const [alertState, setAlertState] = useState<{ title: string; message: string } | null>(null);
+  const [viewingUser, setViewingUser] = useState<PublicProfileUser | null>(null);
+
+  const openDirectChat = async (otherUser: any) => {
+    if (!currentUserId || !otherUser?.id) return;
+    try {
+      const user1_id = currentUserId < otherUser.id ? currentUserId : otherUser.id;
+      const user2_id = currentUserId < otherUser.id ? otherUser.id : currentUserId;
+
+      const { data: existing } = await supabase
+        .from('conversations')
+        .select('id')
+        .eq('user1_id', user1_id)
+        .eq('user2_id', user2_id)
+        .maybeSingle();
+
+      if (existing?.id) {
+        onOpenChat(existing.id, otherUser);
+        return;
+      }
+
+      const { data: created, error } = await supabase
+        .from('conversations')
+        .insert({ user1_id, user2_id })
+        .select('id')
+        .single();
+      if (error || !created?.id) throw error || new Error('Could not start conversation.');
+      onOpenChat(created.id, otherUser);
+    } catch (e: any) {
+      setAlertState({ title: 'Chat Error', message: e?.message || 'Could not open conversation.' });
+    }
+  };
 
   // Functions declared before useEffects to satisfy React Compiler immutability rules
   const respondToRequest = async (requestId: string, senderId: string, accept: boolean) => {
     if (!currentUserId) return;
     try {
       if (accept) {
-        await supabase.from('friend_requests').update({ status: 'accepted' }).eq('id', requestId);
-        
-        // Determine user1 and user2 for the friends table check constraint
-        const user1_id = currentUserId < senderId ? currentUserId : senderId;
-        const user2_id = currentUserId < senderId ? senderId : currentUserId;
-        
-        await supabase.from('friends').insert({ user1_id, user2_id });
-        setFriends(prev => [...prev, senderId]);
+        const { error: updateErr } = await supabase
+          .from('friend_requests')
+          .update({ status: 'accepted' })
+          .eq('id', requestId);
+        if (updateErr) throw updateErr;
+
+        const user_id1 = currentUserId < senderId ? currentUserId : senderId;
+        const user_id2 = currentUserId < senderId ? senderId : currentUserId;
+
+        const { error: insertErr } = await supabase
+          .from('friends')
+          .insert({ user_id1, user_id2 });
+        if (insertErr && insertErr.code !== '23505') throw insertErr;
+
+        setFriends(prev => (prev.includes(senderId) ? prev : [...prev, senderId]));
       } else {
-        await supabase.from('friend_requests').update({ status: 'rejected' }).eq('id', requestId);
+        const { error: rejectErr } = await supabase
+          .from('friend_requests')
+          .update({ status: 'rejected' })
+          .eq('id', requestId);
+        if (rejectErr) throw rejectErr;
       }
       
       setFriendRequests(prev => prev.filter(req => req.id !== requestId));
+      onFriendRequestsChanged?.();
     } catch (e) {
       console.error(e);
-      Alert.alert("Error", "Failed to respond to request.");
+      setAlertState({ title: 'Error', message: 'Failed to respond to request.' });
     }
   };
 
@@ -48,7 +96,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ theme, onOpenChat })
       return (
         <Pressable 
           style={({pressed}) => [styles.actionBtn, { backgroundColor: theme.primary, borderColor: theme.border }, pressed && { transform: [{translateY: 2}] }]}
-          onPress={() => onOpenChat(user.id, user)}
+          onPress={() => openDirectChat(user)}
         >
           <Feather name="message-circle" size={18} color={theme.text} />
           <Text style={[styles.actionBtnText, { color: theme.text }]}>Message</Text>
@@ -94,15 +142,27 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ theme, onOpenChat })
       // Fetch pending incoming requests
       const { data: requestsData, error: reqError } = await supabase
         .from('friend_requests')
-        .select(`
-          id, sender_id, status, created_at,
-          sender:sender_id (id, display_name, username)
-        `)
+        .select('id, sender_id, status, created_at')
         .eq('receiver_id', session.user.id)
         .eq('status', 'pending');
 
       if (!reqError && requestsData) {
-        setFriendRequests(requestsData);
+        const senderIds = [...new Set(requestsData.map((r: any) => r.sender_id).filter(Boolean))];
+        let senderMap = new Map<string, { id: string; display_name: string | null; username: string | null }>();
+        if (senderIds.length > 0) {
+          const { data: senderProfiles } = await supabase.rpc('get_public_profiles', {
+            p_ids: senderIds,
+          });
+          if (Array.isArray(senderProfiles)) {
+            senderMap = new Map(senderProfiles.map((p: any) => [p.id, p]));
+          }
+        }
+        setFriendRequests(
+          requestsData.map((r: any) => ({
+            ...r,
+            sender: senderMap.get(r.sender_id) ?? null,
+          }))
+        );
       }
 
       // Fetch pending sent requests
@@ -117,12 +177,22 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ theme, onOpenChat })
       // Fetch accepted friends
       const { data: friendsData } = await supabase
         .from('friends')
-        .select('user1_id, user2_id')
-        .or(`user1_id.eq.${session.user.id},user2_id.eq.${session.user.id}`);
+        .select('user_id1, user_id2')
+        .or(`user_id1.eq.${session.user.id},user_id2.eq.${session.user.id}`);
         
       if (friendsData) {
-        const friendIds = friendsData.map(f => f.user1_id === session.user.id ? f.user2_id : f.user1_id);
+        const friendIds = friendsData.map(f => f.user_id1 === session.user.id ? f.user_id2 : f.user_id1);
         setFriends(friendIds);
+      }
+
+      // Fetch suggested logged-in users in the app via public directory RPC
+      const { data: suggested } = await supabase.rpc('search_public_profiles', {
+        p_query: '',
+        p_limit: 15,
+      });
+
+      if (suggested) {
+        setSuggestedUsers(suggested);
       }
 
     } catch (e) {
@@ -136,12 +206,10 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ theme, onOpenChat })
     if (!currentUserId) return;
     setIsSearching(true);
     try {
-      const { data, error } = await supabase
-        .from('profiles')
-        .select('id, display_name, username')
-        .neq('id', currentUserId)
-        .or(`username.ilike.%${searchQuery}%,display_name.ilike.%${searchQuery}%`)
-        .limit(20);
+      const { data, error } = await supabase.rpc('search_public_profiles', {
+        p_query: searchQuery.trim(),
+        p_limit: 20,
+      });
 
       if (error) throw error;
       setSearchResults(data || []);
@@ -163,13 +231,13 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ theme, onOpenChat })
       if (error) throw error;
       
       setPendingSent(prev => [...prev, receiverId]);
-      Alert.alert("Success", "Friend request sent!");
+      setAlertState({ title: 'Success', message: 'Friend request sent!' });
     } catch (e: any) {
       if (e.code === '23505') {
-         Alert.alert("Notice", "Friend request already exists.");
+         setAlertState({ title: 'Notice', message: 'Friend request already exists.' });
          setPendingSent(prev => [...prev, receiverId]);
        } else {
-         Alert.alert("Error", "Failed to send request.");
+         setAlertState({ title: 'Error', message: 'Failed to send request.' });
        }
     }
   };
@@ -194,7 +262,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ theme, onOpenChat })
   return (
     <View style={[styles.container, { backgroundColor: theme.primary }]}>
       <View style={[styles.header, { backgroundColor: theme.primary, borderBottomColor: theme.border }]}>
-        <Text style={[styles.title, { color: theme.text }]}>Find Friends</Text>
+        <Text style={[styles.title, { color: theme.text }]}>Friends</Text>
         
         <View style={styles.searchWrapper}>
           <View style={styles.inputShadow} />
@@ -218,24 +286,31 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ theme, onOpenChat })
         </View>
       </View>
 
-      <ScrollView contentContainerStyle={{ paddingBottom: 120 }}>
+      <ScrollView contentContainerStyle={{ paddingBottom: 24 }}>
         {/* Pending Requests Section */}
         {!isLoadingRequests && friendRequests.length > 0 && searchQuery.length === 0 && (
           <View style={styles.section}>
             <Text style={[styles.sectionTitle, { color: theme.text }]}>Friend Requests</Text>
             {friendRequests.map(req => (
               <View key={req.id} style={[styles.userCard, { backgroundColor: '#FFF', borderColor: theme.border }]}>
-                <View style={styles.userInfo}>
-                  <View style={[styles.avatarPlaceholder, { backgroundColor: theme.accent, borderColor: theme.border }]}>
-                    <Text style={{ fontSize: 20, fontWeight: '900', color: theme.text }}>
-                      {(req.sender?.display_name || req.sender?.username || '?')[0].toUpperCase()}
-                    </Text>
+                <Pressable
+                  style={styles.userInfo}
+                  onPress={() => req.sender && setViewingUser(req.sender)}
+                >
+                  <View style={[styles.avatarPlaceholder, { backgroundColor: theme.accent, borderColor: theme.border, overflow: 'hidden' }]}>
+                    {req.sender?.avatar_url ? (
+                      <Image source={{ uri: req.sender.avatar_url }} style={{ width: '100%', height: '100%' }} />
+                    ) : (
+                      <Text style={{ fontSize: 20, fontWeight: '900', color: theme.text }}>
+                        {(req.sender?.display_name || req.sender?.username || '?')[0].toUpperCase()}
+                      </Text>
+                    )}
                   </View>
-                  <View>
-                    <Text style={[styles.userName, { color: theme.text }]}>{req.sender?.display_name || 'User'}</Text>
-                    <Text style={[styles.userHandle, { color: theme.textSecondary }]}>@{req.sender?.username || 'unknown'}</Text>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.userName, { color: theme.text }]} numberOfLines={1}>{req.sender?.display_name || 'User'}</Text>
+                    <Text style={[styles.userHandle, { color: theme.textSecondary }]} numberOfLines={1}>@{req.sender?.username || 'unknown'}</Text>
                   </View>
-                </View>
+                </Pressable>
                 <View style={styles.requestActions}>
                   <Pressable 
                     style={({pressed}) => [styles.iconBtn, { backgroundColor: '#4ECDC4', borderColor: theme.border }, pressed && { transform: [{translateY: 2}] }]}
@@ -266,34 +341,81 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ theme, onOpenChat })
             ) : (
               searchResults.map(user => (
                 <View key={user.id} style={[styles.userCard, { backgroundColor: '#FFF', borderColor: theme.border }]}>
-                  <View style={styles.userInfo}>
-                    <View style={[styles.avatarPlaceholder, { backgroundColor: theme.accent, borderColor: theme.border }]}>
-                      <Text style={{ fontSize: 20, fontWeight: '900', color: theme.text }}>
-                        {(user.display_name || user.username || '?')[0].toUpperCase()}
-                      </Text>
+                  <Pressable style={styles.userInfo} onPress={() => setViewingUser(user)}>
+                    <View style={[styles.avatarPlaceholder, { backgroundColor: theme.accent, borderColor: theme.border, overflow: 'hidden' }]}>
+                      {user.avatar_url ? (
+                        <Image source={{ uri: user.avatar_url }} style={{ width: '100%', height: '100%' }} />
+                      ) : (
+                        <Text style={{ fontSize: 20, fontWeight: '900', color: theme.text }}>
+                          {(user.display_name || user.username || '?')[0].toUpperCase()}
+                        </Text>
+                      )}
                     </View>
-                    <View>
-                      <Text style={[styles.userName, { color: theme.text }]}>{user.display_name || 'User'}</Text>
-                      <Text style={[styles.userHandle, { color: theme.textSecondary }]}>@{user.username || 'unknown'}</Text>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.userName, { color: theme.text }]} numberOfLines={1}>{user.display_name || 'User'}</Text>
+                      <Text style={[styles.userHandle, { color: theme.textSecondary }]} numberOfLines={1}>@{user.username || 'unknown'}</Text>
                     </View>
-                  </View>
+                  </Pressable>
                   {getActionButton(user)}
                 </View>
               ))
             )}
           </View>
         ) : (
-          friendRequests.length === 0 && (
-            <View style={styles.emptyState}>
-              <Feather name="search" size={64} color={theme.border} />
-              <Text style={[styles.emptyStateTitle, { color: theme.textSecondary }]}>Find Friends</Text>
-              <Text style={[styles.emptyStateDesc, { color: theme.textSecondary }]}>
-                Search by username to add friends and share flashcard collections!
-              </Text>
-            </View>
-          )
+          <View style={styles.section}>
+            <Text style={[styles.sectionTitle, { color: theme.text }]}>Suggested Friends</Text>
+            {suggestedUsers.filter(u => !friends.includes(u.id)).length === 0 ? (
+              <View style={styles.emptyState}>
+                <Feather name="users" size={48} color={theme.border} />
+                <Text style={[styles.emptyStateTitle, { color: theme.textSecondary }]}>No new suggestions</Text>
+                <Text style={[styles.emptyStateDesc, { color: theme.textSecondary }]}>
+                  Message your friends directly in Inbox, or search by username!
+                </Text>
+              </View>
+            ) : (
+              suggestedUsers
+                .filter(u => !friends.includes(u.id))
+                .map(user => (
+                <View key={user.id} style={[styles.userCard, { backgroundColor: '#FFF', borderColor: theme.border }]}>
+                  <Pressable style={styles.userInfo} onPress={() => setViewingUser(user)}>
+                    <View style={[styles.avatarPlaceholder, { backgroundColor: theme.accent, borderColor: theme.border, overflow: 'hidden' }]}>
+                      {user.avatar_url ? (
+                        <Image source={{ uri: user.avatar_url }} style={{ width: '100%', height: '100%' }} />
+                      ) : (
+                        <Text style={{ fontSize: 20, fontWeight: '900', color: theme.text }}>
+                          {(user.display_name || user.username || '?')[0].toUpperCase()}
+                        </Text>
+                      )}
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.userName, { color: theme.text }]} numberOfLines={1}>{user.display_name || 'User'}</Text>
+                      <Text style={[styles.userHandle, { color: theme.textSecondary }]} numberOfLines={1}>@{user.username || 'user'}</Text>
+                    </View>
+                  </Pressable>
+                  {getActionButton(user)}
+                </View>
+              ))
+            )}
+          </View>
         )}
       </ScrollView>
+      <NeoAlert
+        visible={alertState !== null}
+        title={alertState?.title || ''}
+        message={alertState?.message || ''}
+        onDismiss={() => setAlertState(null)}
+      />
+      <UserProfileModal
+        visible={viewingUser !== null}
+        user={viewingUser}
+        theme={theme}
+        onClose={() => setViewingUser(null)}
+        onMessage={
+          viewingUser && friends.includes(viewingUser.id)
+            ? (user) => void openDirectChat(user)
+            : undefined
+        }
+      />
     </View>
   );
 };

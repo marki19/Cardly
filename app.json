@@ -17,6 +17,7 @@
     },
     "android": {
       "softwareKeyboardLayoutMode": "pan",
+      "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#FFFDF9"
@@ -44,7 +45,9 @@
           "resizeMode": "contain",
           "backgroundColor": "#FFFDF9"
         }
-      ]
+      ],
+      "expo-status-bar",
+      "@react-native-google-signin/google-signin"
     ]
   }
 }

@@ -12,6 +12,7 @@ export type Collection = {
 };
 
 export type FileItem = DocumentPicker.DocumentPickerAsset;
+export type CardlyFile = DocumentPicker.DocumentPickerAsset & { storagePath?: string };
 
 export const FOLDER_COLORS = [
   { color: '#4ECDC4', tabColor: '#3BB78F' },
@@ -19,4 +20,9 @@ export const FOLDER_COLORS = [
   { color: '#C1FF9B', tabColor: '#A0D878' },
   { color: '#FF9EBB', tabColor: '#FF6B8B' },
   { color: '#B19BFF', tabColor: '#9370DB' },
+  { color: '#FFB347', tabColor: '#FF9F1C' },
+  { color: '#7CC6FE', tabColor: '#4EA8DE' },
+  { color: '#FF6F61', tabColor: '#E05245' },
+  { color: '#E2F89C', tabColor: '#BCE784' },
+  { color: '#E2E8F0', tabColor: '#94A3B8' },
 ];

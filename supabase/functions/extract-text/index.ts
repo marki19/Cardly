@@ -1,6 +1,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import mammoth from "npm:mammoth";
+import { downloadFromR2OrSupabase } from "../_shared/r2.ts";
 
 // ── CORS ────────────────────────────────────────────────────────────────────
 // Only the origins below are ever reflected back to the caller. The Expo mobile
@@ -47,6 +48,7 @@ const USER_SAFE_PREFIXES = [
   "Invalid file name",
   "Invalid storage path",
   "Could not download the document",
+  "Document too large for server-side parsing",
 ];
 
 function isSafeForClient(msg: string): boolean {
@@ -146,16 +148,7 @@ Deno.serve(async (req) => {
       throw new Error("Invalid storage path.");
     }
 
-    const { data: fileData, error: downloadError } = await supabase.storage
-      .from("documents")
-      .download(storagePath);
-
-    if (downloadError || !fileData) {
-      console.error("[extract-text] storage download failed:", downloadError?.message);
-      throw new Error("Could not download the document from storage.");
-    }
-
-    const arrayBuffer = await fileData.arrayBuffer();
+    const arrayBuffer = await downloadFromR2OrSupabase(supabase, storagePath);
     const buffer = new Uint8Array(arrayBuffer);
 
     let extractedText = "";

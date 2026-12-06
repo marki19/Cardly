@@ -1,0 +1,566 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="default">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cardly — AI flashcards with a punch</title>
+  <meta name="description" content="Cardly turns any PDF, slide deck or lecture note into chunky, interactive flashcards — then keeps your streak alive so you actually come back. Built with Expo, Supabase and a Neo-Brutalist soul." />
+  <meta name="theme-color" content="#FFFDF9" />
+  <link rel="canonical" href="https://cardly.vercel.app/" />
+
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Cardly — AI flashcards with a punch" />
+  <meta property="og:description" content="Flip it with CARDLY. Import a document, generate flashcards with AI, annotate, and keep the streak going." />
+  <meta property="og:image" content="./assets/cardly-logo.jpg" />
+  <meta name="twitter:card" content="summary_large_image" />
+
+  <link rel="icon" type="image/png" href="./assets/favicon.png?v=2" />
+  <link rel="apple-touch-icon" href="./assets/favicon.png?v=2" />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Archivo:wght@400;500;600;800;900&display=swap" rel="stylesheet" />
+
+  <link rel="stylesheet" href="./styles.css" />
+
+  <script>
+    /* Content must never depend on JavaScript loading. This classic script runs
+       immediately and only enables the hidden "reveal" state once the site's
+       module is actually alive; if it never arms (blocked module, file:// preview,
+       slow network), everything falls back to being plainly visible. */
+    (function () {
+      var root = document.documentElement;
+      root.classList.add('js');
+      window.setTimeout(function () {
+        if (!window.__cardlyRevealArmed) root.classList.add('reveal-fallback');
+      }, 1500);
+    })();
+  </script>
+
+  <noscript>
+    <style>
+      #deckCanvas { display: none; }
+    </style>
+  </noscript>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js"
+    }
+  }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="scroll-progress" id="scrollProgress" aria-hidden="true"></div>
+
+  <!-- ───────────────────────── NAV ───────────────────────── -->
+  <header class="nav" id="nav">
+    <div class="wrap nav__inner">
+      <a class="brand" href="#top" aria-label="Cardly home">
+        <img class="brand__logo" src="./assets/cardly-logo.jpg" alt="" width="44" height="44" />
+        <span class="brand__name">Cardly</span>
+      </a>
+
+      <nav class="nav__links" id="navLinks" aria-label="Main">
+        <a href="#inside">Inside the app</a>
+        <a href="#features">Features</a>
+        <a href="#reviewer">Reviewer</a>
+        <a href="#themes">Themes</a>
+        <a href="#stack">Stack</a>
+        <a class="nav__link--mobile" href="https://github.com/marki19/Cardly" target="_blank" rel="noopener">GitHub ↗</a>
+      </nav>
+
+      <div class="nav__actions">
+        <a class="btn btn--sm btn--ghost" href="https://github.com/marki19/Cardly" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24" aria-hidden="true" class="ico ico--fill"><path d="M12 .5C5.7.5.5 5.7.5 12c0 5.1 3.3 9.4 7.9 10.9.6.1.8-.2.8-.6v-2c-3.2.7-3.9-1.5-3.9-1.5-.5-1.3-1.3-1.7-1.3-1.7-1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.7 2.6 1.2 3.3.9.1-.7.4-1.2.7-1.5-2.6-.3-5.3-1.3-5.3-5.8 0-1.3.5-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0c2.3-1.5 3.3-1.2 3.3-1.2.6 1.6.2 2.8.1 3.1.8.8 1.2 1.8 1.2 3.1 0 4.5-2.7 5.5-5.3 5.8.4.4.8 1.1.8 2.2v3.3c0 .4.2.7.8.6 4.6-1.5 7.9-5.8 7.9-10.9C23.5 5.7 18.3.5 12 .5z"/></svg>
+          <span class="nav__cta-label">GitHub</span>
+        </a>
+        <a class="btn btn--sm btn--accent" href="#get">Get Cardly</a>
+        <button class="nav__burger" id="navBurger" aria-expanded="false" aria-controls="navLinks" aria-label="Toggle menu">
+          <span></span><span></span><span></span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- ───────────────────────── HERO ───────────────────────── -->
+    <section class="hero" id="top">
+      <div class="hero__canvas-wrap">
+        <canvas id="deckCanvas" aria-hidden="true"></canvas>
+
+        <!-- Static CSS deck: shown when three.js can't run (no WebGL, blocked
+             module, file:// preview) so the hero is never an empty half. -->
+        <div class="hero__fallback" aria-hidden="true">
+          <div class="hero__fallback-inner">
+            <span class="fb-card" style="--i:0;--c:#FFE9A6"><b>?</b><i class="fb-lines"></i></span>
+            <span class="fb-card" style="--i:1;--c:#4ECDC4"><b>✓</b><i class="fb-lines"></i></span>
+            <span class="fb-card" style="--i:2;--c:#FF9EBB"><b>★</b><i class="fb-lines"></i></span>
+            <span class="fb-card" style="--i:3;--c:#B19BFF"><b>⚡</b><i class="fb-lines"></i></span>
+            <span class="fb-card" style="--i:4;--c:#C1FF9B"><b>A+</b><i class="fb-lines"></i></span>
+          </div>
+        </div>
+
+        <div class="hero__glow hero__glow--a" aria-hidden="true"></div>
+        <div class="hero__glow hero__glow--b" aria-hidden="true"></div>
+      </div>
+
+      <div class="wrap hero__inner">
+        <div class="hero__copy">
+          <p class="pill">
+            <span class="pill__dot" aria-hidden="true"></span>
+            AI flashcards with a punch
+          </p>
+
+          <h1 class="hero__title">
+            Flip it with<br />
+            <span class="hl hl--pink">CARDLY</span>
+          </h1>
+
+          <p class="hero__lede">
+            Drop in a PDF, a slide deck or yesterday's lecture notes. Cardly generates
+            interactive flashcards, caches them for offline study, and keeps a streak
+            ticking so tomorrow-you actually shows up.
+          </p>
+
+          <div class="hero__cta">
+            <a class="btn btn--lg btn--accent" href="https://github.com/marki19/Cardly/releases/latest" target="_blank" rel="noopener">
+              <svg viewBox="0 0 24 24" class="ico" aria-hidden="true"><path d="M12 3v12m0 0l-5-5m5 5l5-5M5 20h14"/></svg>
+              Download APK
+            </a>
+            <a class="btn btn--lg btn--ghost" href="#inside">
+              See it in action
+              <svg viewBox="0 0 24 24" class="ico" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+            </a>
+            <a class="btn btn--lg btn--ghost" href="https://github.com/marki19/Cardly" target="_blank" rel="noopener">
+              <svg viewBox="0 0 24 24" aria-hidden="true" class="ico ico--fill"><path d="M12 .5C5.7.5.5 5.7.5 12c0 5.1 3.3 9.4 7.9 10.9.6.1.8-.2.8-.6v-2c-3.2.7-3.9-1.5-3.9-1.5-.5-1.3-1.3-1.7-1.3-1.7-1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.7 2.6 1.2 3.3.9.1-.7.4-1.2.7-1.5-2.6-.3-5.3-1.3-5.3-5.8 0-1.3.5-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0c2.3-1.5 3.3-1.2 3.3-1.2.6 1.6.2 2.8.1 3.1.8.8 1.2 1.8 1.2 3.1 0 4.5-2.7 5.5-5.3 5.8.4.4.8 1.1.8 2.2v3.3c0 .4.2.7.8.6 4.6-1.5 7.9-5.8 7.9-10.9C23.5 5.7 18.3.5 12 .5z"/></svg>
+              Read the source
+            </a>
+          </div>
+
+          <ul class="facts facts--interactive" role="list">
+            <li><a href="#features">PDF · DOCX · PPTX · TXT · CSV · JSON</a></li>
+            <li><a href="#features">Offline flashcards, cached per file</a></li>
+            <li><a href="#features">Bring your own AI key</a></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="scroll-hint" aria-hidden="true">
+        <span>Scroll</span>
+        <svg viewBox="0 0 24 24" class="ico"><path d="M12 5v14M6 13l6 6 6-6"/></svg>
+      </div>
+    </section>
+
+    <!-- ───────────────────────── MARQUEE ───────────────────────── -->
+    <div class="marquee" aria-hidden="true">
+      <div class="marquee__track">
+        <span>Neo-Brutalist UI</span><span aria-hidden="true">✦</span>
+        <span>AI flashcard generation</span><span aria-hidden="true">✦</span>
+        <span>Streaks that bite back</span><span aria-hidden="true">✦</span>
+        <span>Draw, highlight, annotate</span><span aria-hidden="true">✦</span>
+        <span>Pomodoro focus timer</span><span aria-hidden="true">✦</span>
+        <span>Supabase realtime sync</span><span aria-hidden="true">✦</span>
+        <span>Bring your own key</span><span aria-hidden="true">✦</span>
+        <span>Neo-Brutalist UI</span><span aria-hidden="true">✦</span>
+        <span>AI flashcard generation</span><span aria-hidden="true">✦</span>
+        <span>Streaks that bite back</span><span aria-hidden="true">✦</span>
+        <span>Draw, highlight, annotate</span><span aria-hidden="true">✦</span>
+        <span>Pomodoro focus timer</span><span aria-hidden="true">✦</span>
+        <span>Supabase realtime sync</span><span aria-hidden="true">✦</span>
+        <span>Bring your own key</span><span aria-hidden="true">✦</span>
+      </div>
+    </div>
+
+    <!-- ───────────────────────── INSIDE THE APP ───────────────────────── -->
+    <section class="section" id="inside">
+      <div class="wrap">
+        <div class="section__head reveal">
+          <p class="eyebrow">Inside the app</p>
+          <h2 class="section__title">One home for every subject you're pretending to study.</h2>
+          <p class="section__lede">
+            Collections are chunky folders with subfolders, custom colors and a hard shadow
+            you can almost touch. Tap one, and everything you've imported for that topic is right there.
+          </p>
+        </div>
+
+        <div class="inside">
+          <!-- CSS mock of the real Home screen anatomy -->
+          <div class="phone reveal" role="img" aria-label="Mock of the Cardly home screen showing a grid of colored collection folders">
+            <div class="phone__frame">
+              <div class="phone__screen">
+                <div class="mock-topbar">
+                  <span class="mock-icon"><svg viewBox="0 0 24 24" class="ico"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 8.9 19a1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 5 8.9a1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9.6A1.7 1.7 0 0 0 10.6 3V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></span>
+                  <span class="mock-avatar"><svg viewBox="0 0 24 24" class="ico"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg></span>
+                </div>
+
+                <p class="mock-heading">Flip it with<br />CARDLY</p>
+
+                <div class="mock-search">
+                  <svg viewBox="0 0 24 24" class="ico"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+                  <span>Search collections...</span>
+                  <span class="mock-plus">+</span>
+                </div>
+
+                <p class="mock-section">My Collections</p>
+
+                <div class="mock-grid">
+                  <div class="mock-card" style="--c:#4ECDC4;--t:#3BB78F">
+                    <i class="mock-card__tab"></i>
+                    <div class="mock-card__body">
+                      <div class="mock-card__head">
+                        <span class="mock-card__box"><svg viewBox="0 0 24 24" class="ico"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></span>
+                        <span class="mock-card__count">4 files</span>
+                      </div>
+                      <strong>Biology 101</strong>
+                    </div>
+                  </div>
+
+                  <div class="mock-card" style="--c:#FFE9A6;--t:#FFD166">
+                    <i class="mock-card__tab"></i>
+                    <div class="mock-card__body">
+                      <div class="mock-card__head">
+                        <span class="mock-card__box"><svg viewBox="0 0 24 24" class="ico"><path d="M4 19V5M4 19h16M8 15V9M12 15V7M16 15v-5"/></svg></span>
+                        <span class="mock-card__count">6 files</span>
+                      </div>
+                      <strong>Stats</strong>
+                    </div>
+                  </div>
+
+                  <div class="mock-card" style="--c:#C1FF9B;--t:#A0D878">
+                    <i class="mock-card__tab"></i>
+                    <div class="mock-card__body">
+                      <div class="mock-card__head">
+                        <span class="mock-card__box"><svg viewBox="0 0 24 24" class="ico"><path d="M12 4l8 4-8 4-8-4z"/><path d="M4 12l8 4 8-4"/></svg></span>
+                        <span class="mock-card__count">3 files</span>
+                      </div>
+                      <strong>History</strong>
+                    </div>
+                  </div>
+
+                  <div class="mock-card" style="--c:#FF9EBB;--t:#FF6B8B">
+                    <i class="mock-card__tab"></i>
+                    <div class="mock-card__body">
+                      <div class="mock-card__head">
+                        <span class="mock-card__box"><svg viewBox="0 0 24 24" class="ico"><path d="M6 3h9l4 4v14H6z"/><path d="M9 12h7M9 16h5"/></svg></span>
+                        <span class="mock-card__count">2 files</span>
+                      </div>
+                      <strong>Case Law</strong>
+                    </div>
+                  </div>
+
+                  <div class="mock-card" style="--c:#B19BFF;--t:#9370DB">
+                    <i class="mock-card__tab"></i>
+                    <div class="mock-card__body">
+                      <div class="mock-card__head">
+                        <span class="mock-card__box"><svg viewBox="0 0 24 24" class="ico"><path d="M4 17l6-6 4 4 6-7"/></svg></span>
+                        <span class="mock-card__count">5 files</span>
+                      </div>
+                      <strong>Finance</strong>
+                    </div>
+                  </div>
+
+                  <div class="mock-card" style="--c:#4ECDC4;--t:#3BB78F">
+                    <i class="mock-card__tab"></i>
+                    <div class="mock-card__body">
+                      <div class="mock-card__head">
+                        <span class="mock-card__box"><svg viewBox="0 0 24 24" class="ico"><circle cx="12" cy="12" r="8"/><path d="M9 10h.01M15 10h.01M9 15s1.5 1.5 3 1.5S15 15 15 15"/></svg></span>
+                        <span class="mock-card__count">9 files</span>
+                      </div>
+                      <strong>Kanji</strong>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <ul class="callouts reveal" role="list">
+            <li>
+              <span class="callout__num">01</span>
+              <h3>Collections &amp; subfolders</h3>
+              <p>Nest topics as deep as you like. Drag nothing, break nothing — tap a folder, or long-press for colors, sync and delete.</p>
+            </li>
+            <li>
+              <span class="callout__num">02</span>
+              <h3>Import anything you're handed</h3>
+              <p>PDFs, DOCX, PPTX, TXT, CSV and JSON get uploaded to Supabase Storage, ready to be read by the flashcard engine.</p>
+            </li>
+            <li>
+              <span class="callout__num">03</span>
+              <h3>Six themes, one personality</h3>
+              <p>Default, Bubblegum, Ocean, Lavender, Tangerine, Sunset. Every one keeps the borders thick and the shadows hard.</p>
+            </li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ───────────────────────── FEATURES ───────────────────────── -->
+    <section class="section section--tint" id="features">
+      <div class="wrap">
+        <div class="section__head reveal">
+          <p class="eyebrow">Features that pack a punch</p>
+          <h2 class="section__title">Everything is loud on purpose.</h2>
+          <p class="section__lede">No pastel gradients, no rounded-everything. Just a study tool with a spine.</p>
+        </div>
+
+        <div class="grid grid--features">
+          <article class="feature reveal" style="--c:#FFE9A6">
+            <span class="feature__icon"><svg viewBox="0 0 24 24" class="ico"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg></span>
+            <h3>AI flashcard generation</h3>
+            <p>A Supabase Edge Function reads your document and writes the cards. If one provider is down, it walks down the list until one answers — Gemini, Groq, Mistral, NVIDIA, OpenRouter.</p>
+          </article>
+
+          <article class="feature reveal" style="--c:#4ECDC4">
+            <span class="feature__icon"><svg viewBox="0 0 24 24" class="ico"><path d="M4 19V5M4 19h16M8 15V9M12 15V7M16 15v-5"/></svg></span>
+            <h3>Gamified streaks</h3>
+            <p>Study once and the day ignites. Week dots, history and a flame counter live in the Tokens screen so you can see exactly where momentum died.</p>
+          </article>
+
+          <article class="feature reveal" style="--c:#FF9EBB">
+            <span class="feature__icon"><svg viewBox="0 0 24 24" class="ico"><path d="M17 3a2.8 2.8 0 0 1 4 4L7.5 20.5 2 22l1.5-5.5z"/></svg></span>
+            <h3>Draw, highlight, annotate</h3>
+            <p>Four modes inside the reviewer: edit, draw, highlighter and comment. Pin sticky notes to the page — they float where you left them.</p>
+          </article>
+
+          <article class="feature reveal" style="--c:#B19BFF">
+            <span class="feature__icon"><svg viewBox="0 0 24 24" class="ico"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l4 2"/></svg></span>
+            <h3>Pomodoro that follows you</h3>
+            <p>A 25/5 focus timer that keeps ticking even when you leave the reviewer and go reorganize your folders instead.</p>
+          </article>
+
+          <article class="feature reveal" style="--c:#C1FF9B">
+            <span class="feature__icon"><svg viewBox="0 0 24 24" class="ico"><path d="M12 3v12M8 7l4-4 4 4"/><path d="M4 15v3a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-3"/></svg></span>
+            <h3>Offline flashcards</h3>
+            <p>Generated decks are hashed and cached on device. On a plane with no signal, hit the layers button and study anyway.</p>
+          </article>
+
+          <article class="feature reveal" style="--c:#FFD166">
+            <span class="feature__icon"><svg viewBox="0 0 24 24" class="ico"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l2 2M14 9l2 2"/></svg></span>
+            <h3>Bring your own key</h3>
+            <p>Use Cardly credits, or plug in your own OpenAI, Anthropic or Gemini key and generate as much as you want, on your own bill.</p>
+          </article>
+
+          <article class="feature reveal" style="--c:#4ECDC4">
+            <span class="feature__icon"><svg viewBox="0 0 24 24" class="ico"><path d="M18 10a4 4 0 0 0-7.5-2A4.5 4.5 0 0 0 6 17h11a3.5 3.5 0 0 0 1-7z"/></svg></span>
+            <h3>Cloud sync &amp; accounts</h3>
+            <p>Supabase Auth, Postgres and Storage keep folders and cards together, with push notifications for the days you'd rather forget.</p>
+          </article>
+
+          <article class="feature reveal" style="--c:#B19BFF">
+            <span class="feature__icon"><svg viewBox="0 0 24 24" class="ico"><circle cx="9" cy="8" r="3.5"/><circle cx="17" cy="10" r="2.5"/><path d="M2 20a7 7 0 0 1 14 0M14 20a5 5 0 0 1 8-4"/></svg></span>
+            <h3>Chat &amp; P2P sharing <em>(WIP)</em></h3>
+            <p>Find other learners, chat, and hand over a deck without retyping it. The inbox and search screens are already in place.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ───────────────────────── HOW IT WORKS ───────────────────────── -->
+    <section class="section" id="how">
+      <div class="wrap">
+        <div class="section__head reveal">
+          <p class="eyebrow">From handout to memory</p>
+          <h2 class="section__title">Four taps, then the hard part is just reading.</h2>
+        </div>
+
+        <ol class="steps" role="list">
+          <li class="step reveal" style="--c:#FFE9A6">
+            <span class="step__num">1</span>
+            <h3>Make a collection</h3>
+            <p>Name the subject, tag it, pick a color. Subfolders for chapters and units.</p>
+          </li>
+          <li class="step reveal" style="--c:#4ECDC4">
+            <span class="step__num">2</span>
+            <h3>Import the document</h3>
+            <p>The file goes to Supabase Storage, and a vision OCR pass reads the messy pages for you.</p>
+          </li>
+          <li class="step reveal" style="--c:#FF9EBB">
+            <span class="step__num">3</span>
+            <h3>Hit Generate</h3>
+            <p>The engine returns question-and-answer pairs and caches them for offline use.</p>
+          </li>
+          <li class="step reveal" style="--c:#C1FF9B">
+            <span class="step__num">4</span>
+            <h3>Review &amp; keep the streak</h3>
+            <p>Flip cards, annotate the source, run a Pomodoro, and cash in the day.</p>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <!-- ───────────────────────── REVIEWER DEMO ───────────────────────── -->
+    <section class="section section--ink" id="reviewer">
+      <div class="wrap">
+        <div class="section__head reveal">
+          <p class="eyebrow eyebrow--light">Try it right here</p>
+          <h2 class="section__title">This is a real flashcard. Go on.</h2>
+          <p class="section__lede">Sampled from Cardly's built-in reviewer — same chunky borders, same flip, same "oh, right" feeling. Click it, or press Enter.</p>
+        </div>
+
+        <div class="reviewer">
+          <div class="reviewer__deck reveal">
+            <button class="flipcard" id="flipCard" type="button" aria-pressed="false" aria-label="Flashcard. Activate to reveal the answer.">
+              <span class="flipcard__inner">
+                <span class="flipcard__face flipcard__face--front">
+                  <span class="flipcard__tag" id="flipTag">Question 1</span>
+                  <span class="flipcard__text" id="flipQuestion">Which organelle produces most of a cell's ATP?</span>
+                  <span class="flipcard__hint">Tap to flip</span>
+                </span>
+                <span class="flipcard__face flipcard__face--back">
+                  <span class="flipcard__tag">Answer</span>
+                  <span class="flipcard__text" id="flipAnswer">The mitochondrion — via oxidative phosphorylation.</span>
+                  <span class="flipcard__hint">Tap to flip back</span>
+                </span>
+              </span>
+            </button>
+
+            <div class="flipcard__controls">
+              <button class="btn btn--sm btn--ghost btn--light" id="flipPrev" type="button" aria-label="Previous flashcard">
+                <svg viewBox="0 0 24 24" class="ico"><path d="M19 12H5M11 18l-6-6 6-6"/></svg>
+              </button>
+              <p class="flipcard__counter" aria-live="polite"><span id="flipIndex">1</span> / <span id="flipTotal">3</span></p>
+              <button class="btn btn--sm btn--ghost btn--light" id="flipNext" type="button" aria-label="Next flashcard">
+                <svg viewBox="0 0 24 24" class="ico"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="reviewer__tools reveal">
+            <h3>While you read, the toolbar waits</h3>
+            <ul class="tools" role="list">
+              <li style="--c:#FFE9A6"><span>Edit</span><small>Treat the page like a doc</small></li>
+              <li style="--c:#FFB3C1"><span>Draw</span><small>Freehand, with eraser and undo</small></li>
+              <li style="--c:#FFCC00"><span>Highlight</span><small>Fat marker at 35% opacity</small></li>
+              <li style="--c:#FFD580"><span>Comment</span><small>Pin a note anywhere on the page</small></li>
+              <li style="--c:#FFD580"><span>Pomodoro</span><small>25 focus / 5 break, survives navigation</small></li>
+              <li style="--c:#4ECDC4"><span>Offline deck</span><small>Pull the cached cards instantly</small></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ───────────────────────── THEMES ───────────────────────── -->
+    <section class="section" id="themes">
+      <div class="wrap">
+        <div class="section__head reveal">
+          <p class="eyebrow">Six personalities</p>
+          <h2 class="section__title">Recolor the whole app. This page does it too.</h2>
+          <p class="section__lede">These are the exact palettes shipped in Cardly's settings. Pick one and watch this page follow.</p>
+        </div>
+
+        <div class="themes reveal" id="themeSwitcher" role="group" aria-label="Theme palettes">
+          <button class="theme" data-theme="default" type="button" aria-pressed="true" style="--sw1:#FFFDF9;--sw2:#FFE9A6">
+            <span class="theme__chips"><i></i><i></i></span> Default
+          </button>
+          <button class="theme" data-theme="bubblegum" type="button" aria-pressed="false" style="--sw1:#FFEBF0;--sw2:#FF6B8B">
+            <span class="theme__chips"><i></i><i></i></span> Bubblegum
+          </button>
+          <button class="theme" data-theme="ocean" type="button" aria-pressed="false" style="--sw1:#E8F8F5;--sw2:#4ECDC4">
+            <span class="theme__chips"><i></i><i></i></span> Ocean
+          </button>
+          <button class="theme" data-theme="lavender" type="button" aria-pressed="false" style="--sw1:#F4F0FF;--sw2:#B19BFF">
+            <span class="theme__chips"><i></i><i></i></span> Lavender
+          </button>
+          <button class="theme" data-theme="tangerine" type="button" aria-pressed="false" style="--sw1:#FFF5E6;--sw2:#FF9F1C">
+            <span class="theme__chips"><i></i><i></i></span> Tangerine
+          </button>
+          <button class="theme" data-theme="sunset" type="button" aria-pressed="false" style="--sw1:#FFF1F0;--sw2:#FF6F61">
+            <span class="theme__chips"><i></i><i></i></span> Sunset
+          </button>
+        </div>
+
+        <div class="theme-preview reveal" aria-hidden="true">
+          <div class="theme-preview__window">
+            <div class="theme-preview__bar"><i></i><i></i><i></i></div>
+            <div class="theme-preview__body">
+              <div class="theme-preview__heading">Flip it with<br />CARDLY</div>
+              <div class="theme-preview__row">
+                <span class="theme-preview__chip">Search collections...</span>
+                <span class="theme-preview__add">+</span>
+              </div>
+              <div class="theme-preview__cards">
+                <span></span><span></span><span></span><span></span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ───────────────────────── STACK ───────────────────────── -->
+    <section class="section section--tint" id="stack">
+      <div class="wrap">
+        <div class="section__head reveal">
+          <p class="eyebrow">Under the chunky borders</p>
+          <h2 class="section__title">Built like an app, shipped like an app.</h2>
+        </div>
+
+        <div class="stack reveal">
+          <div class="stack__item"><strong>React Native + Expo</strong><span>One codebase, iOS / Android / web, SDK 57</span></div>
+          <div class="stack__item"><strong>TypeScript</strong><span>Typed from the folder tab to the edge function</span></div>
+          <div class="stack__item"><strong>Supabase</strong><span>Postgres, Auth, Storage, Deno Edge Functions</span></div>
+          <div class="stack__item"><strong>AsyncStorage</strong><span>Offline cache for decks, notes and streaks</span></div>
+          <div class="stack__item"><strong>Three.js</strong><span>The floating deck at the top of this page</span></div>
+          <div class="stack__item"><strong>Vercel</strong><span>Static hosting for this site — no build step</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ───────────────────────── CTA ───────────────────────── -->
+    <section class="cta" id="get">
+      <div class="wrap cta__inner reveal">
+        <img class="cta__logo" src="./assets/cardly-logo.jpg" alt="Cardly logo" width="120" height="120" />
+        <h2 class="cta__title">Your streak starts at zero.<br />It's waiting.</h2>
+        <p class="cta__lede">Cardly is open source. Clone it, wire up your own Supabase project, and make it yours.</p>
+        <div class="cta__btns">
+          <a class="btn btn--lg btn--accent" href="https://github.com/marki19/Cardly/releases/latest" target="_blank" rel="noopener">
+            <svg viewBox="0 0 24 24" class="ico" aria-hidden="true"><path d="M12 3v12m0 0l-5-5m5 5l5-5M5 20h14"/></svg>
+            Download Latest APK
+          </a>
+          <a class="btn btn--lg btn--ghost" href="https://github.com/marki19/Cardly" target="_blank" rel="noopener">
+            <svg viewBox="0 0 24 24" aria-hidden="true" class="ico ico--fill"><path d="M12 .5C5.7.5.5 5.7.5 12c0 5.1 3.3 9.4 7.9 10.9.6.1.8-.2.8-.6v-2c-3.2.7-3.9-1.5-3.9-1.5-.5-1.3-1.3-1.7-1.3-1.7-1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.7 2.6 1.2 3.3.9.1-.7.4-1.2.7-1.5-2.6-.3-5.3-1.3-5.3-5.8 0-1.3.5-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0c2.3-1.5 3.3-1.2 3.3-1.2.6 1.6.2 2.8.1 3.1.8.8 1.2 1.8 1.2 3.1 0 4.5-2.7 5.5-5.3 5.8.4.4.8 1.1.8 2.2v3.3c0 .4.2.7.8.6 4.6-1.5 7.9-5.8 7.9-10.9C23.5 5.7 18.3.5 12 .5z"/></svg>
+            Star the repo
+          </a>
+          <button class="btn btn--lg btn--ghost" id="copyCmd" type="button" data-cmd="git clone https://github.com/marki19/Cardly.git">
+            <svg viewBox="0 0 24 24" class="ico"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>
+            <span id="copyCmdLabel">Copy clone command</span>
+          </button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap footer__inner">
+      <div class="footer__brand">
+        <img src="./assets/cardly-logo.jpg" alt="" width="36" height="36" />
+        <span>Cardly</span>
+      </div>
+      <p class="footer__note">AI-powered flashcards with a punch. Built with Expo &amp; Supabase.</p>
+      <nav class="footer__nav" aria-label="Footer">
+        <a href="#features">Features</a>
+        <a href="#reviewer">Reviewer</a>
+        <a href="#themes">Themes</a>
+        <a href="https://github.com/marki19/Cardly" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+      <p class="footer__meta">© <span id="year">2026</span> Cardly · <a href="https://github.com/marki19" target="_blank" rel="noopener">marki19</a></p>
+    </div>
+  </footer>
+
+  <a class="sticky-cta" href="https://github.com/marki19/Cardly/releases/latest" target="_blank" rel="noopener">
+    <svg viewBox="0 0 24 24" class="ico" aria-hidden="true"><path d="M12 3v12m0 0l-5-5m5 5l5-5M5 20h14"/></svg>
+    Download Cardly APK
+  </a>
+
+  <!-- Plain deferred script, not an ES module: modules are blocked over file://,
+       and every interaction here (theme switch, flashcard flip, nav) must keep
+       working even when the page is just double-clicked. Only the 3D scene uses
+       a module, loaded on demand below. -->
+  <script defer src="./main.js"></script>
+</body>
+</html>

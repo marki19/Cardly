@@ -37,7 +37,7 @@ export const NeoAlert: React.FC<NeoAlertProps> = ({ visible, title, message, but
           
           <View style={[styles.header, { borderBottomColor: theme.border }]}>
             <View style={[styles.iconWrapper, { backgroundColor: '#FFD580', borderColor: theme.border }]}>
-              <Feather name="alert-circle" size={24} color={theme.text} />
+              <Feather name="alert-circle" size={18} color={theme.text} />
             </View>
             <Text style={[styles.title, { color: theme.text }]}>{title}</Text>
           </View>
@@ -73,17 +73,17 @@ export const NeoAlert: React.FC<NeoAlertProps> = ({ visible, title, message, but
 };
 
 const styles = StyleSheet.create({
-  overlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'center', alignItems: 'center', padding: 20 },
-  alertBox: { width: '100%', maxWidth: 400, borderWidth: 4, borderRadius: 16, overflow: 'hidden' },
-  header: { flexDirection: 'row', alignItems: 'center', padding: 20, borderBottomWidth: 4, gap: 15 },
-  iconWrapper: { width: 44, height: 44, borderRadius: 22, borderWidth: 3, justifyContent: 'center', alignItems: 'center' },
-  title: { fontSize: 22, fontWeight: '900', flex: 1 },
-  body: { padding: 20, minHeight: 100, justifyContent: 'center' },
-  message: { fontSize: 16, fontWeight: '600', lineHeight: 24 },
-  footer: { flexDirection: 'row', padding: 15, borderTopWidth: 4, gap: 10, backgroundColor: 'rgba(0,0,0,0.02)' },
+  overlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', alignItems: 'center', padding: 24 },
+  alertBox: { width: '100%', maxWidth: 320, borderWidth: 3, borderRadius: 16, overflow: 'hidden' },
+  header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingVertical: 11, borderBottomWidth: 2.5, gap: 10 },
+  iconWrapper: { width: 32, height: 32, borderRadius: 16, borderWidth: 2.5, justifyContent: 'center', alignItems: 'center' },
+  title: { fontSize: 17, fontWeight: '900', flex: 1 },
+  body: { paddingHorizontal: 14, paddingVertical: 14, justifyContent: 'center' },
+  message: { fontSize: 14, fontWeight: '600', lineHeight: 20 },
+  footer: { flexDirection: 'row', paddingHorizontal: 14, paddingVertical: 11, borderTopWidth: 2.5, gap: 10, backgroundColor: 'rgba(0,0,0,0.02)' },
   btnWrapper: { position: 'relative' },
-  btnShadow: { position: 'absolute', top: 4, left: 4, right: -4, bottom: -4, borderRadius: 10 },
-  btn: { height: 50, borderWidth: 3, borderRadius: 10, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 20 },
-  btnText: { fontSize: 16, fontWeight: '900' },
+  btnShadow: { position: 'absolute', top: 3, left: 3, right: -3, bottom: -3, borderRadius: 10 },
+  btn: { height: 40, borderWidth: 2.5, borderRadius: 10, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 14 },
+  btnText: { fontSize: 14, fontWeight: '900' },
   btnPressed: { transform: [{ translateX: 2 }, { translateY: 2 }] }
 });

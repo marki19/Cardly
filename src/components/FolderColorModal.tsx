@@ -10,54 +10,75 @@ interface FolderColorModalProps {
   onSelectColor: (color: string, tabColor: string) => void;
 }
 
-export const FolderColorModal: React.FC<FolderColorModalProps> = ({ isOpen, onClose, folder, onSelectColor }) => {
+export const FolderColorModal: React.FC<FolderColorModalProps> = ({
+  isOpen,
+  onClose,
+  folder,
+  onSelectColor,
+}) => {
   if (!folder) return null;
 
   return (
-    <Modal visible={isOpen} transparent animationType="fade">
-      <View style={styles.modalOverlay}>
-        <View style={styles.modalContent}>
-          <Text style={styles.modalTitle}>Choose Folder Color</Text>
-          
-          {/* Live Preview Card */}
-          <View style={styles.previewContainer}>
-            <View style={styles.previewShadow} />
-            <View style={[styles.previewCard, { backgroundColor: folder.color }]}>
-              <View style={[styles.previewTopTab, { backgroundColor: folder.tabColor }]} />
-              <Feather name={folder.icon as any} size={32} color="#000" style={styles.previewIcon} />
-              <Text style={styles.previewTitle} numberOfLines={1}>{folder.title}</Text>
+    <Modal visible={isOpen} transparent animationType="fade" onRequestClose={onClose}>
+      <Pressable style={styles.modalOverlay} onPress={onClose}>
+        <Pressable style={styles.modalWrap} onPress={(e) => e.stopPropagation()}>
+          <View style={styles.modalShadow} />
+          <View style={styles.modalContent}>
+            <View style={styles.headerRow}>
+              <Text style={styles.modalTitle}>Folder Color</Text>
+              <Pressable
+                onPress={onClose}
+                style={({ pressed }) => [styles.closeBtn, pressed && styles.pressedSmall]}
+                accessibilityLabel="Close color picker"
+              >
+                <Feather name="x" size={16} color="#000" />
+              </Pressable>
+            </View>
+
+            {/* Compact Live Preview */}
+            <View style={styles.previewContainer}>
+              <View style={styles.previewShadow} />
+              <View style={[styles.previewCard, { backgroundColor: folder.color }]}>
+                <View style={[styles.previewTopTab, { backgroundColor: folder.tabColor }]} />
+                <Feather name={folder.icon as any} size={24} color="#000" style={styles.previewIcon} />
+                <Text style={styles.previewTitle} numberOfLines={1}>
+                  {folder.title}
+                </Text>
+              </View>
+            </View>
+
+            {/* 10-color Palette Grid */}
+            <View style={styles.colorGrid}>
+              {FOLDER_COLORS.map((palette, index) => {
+                const isSelected = folder.color === palette.color;
+                return (
+                  <Pressable
+                    key={index}
+                    style={({ pressed }) => [
+                      styles.colorCircleWrapper,
+                      pressed && styles.pressedEffect,
+                    ]}
+                    onPress={() => onSelectColor(palette.color, palette.tabColor)}
+                  >
+                    <View
+                      style={[
+                        styles.colorCircle,
+                        { backgroundColor: palette.color },
+                        isSelected && styles.colorCircleActive,
+                      ]}
+                    />
+                    {isSelected && (
+                      <View style={styles.activeCheck}>
+                        <Feather name="check" size={11} color="#FFF" />
+                      </View>
+                    )}
+                  </Pressable>
+                );
+              })}
             </View>
           </View>
-          
-          <Text style={styles.colorLabel}>Select a Color:</Text>
-          <View style={styles.colorGrid}>
-            {FOLDER_COLORS.map((palette, index) => (
-              <Pressable
-                key={index}
-                style={({ pressed }) => [
-                  styles.colorCircleWrapper,
-                  pressed && styles.pressedEffect
-                ]}
-                onPress={() => onSelectColor(palette.color, palette.tabColor)}
-              >
-                <View style={[styles.colorCircle, { backgroundColor: palette.color }]} />
-                {folder.color === palette.color && (
-                  <View style={styles.activeCheck}>
-                    <Feather name="check" size={16} color="#FFF" />
-                  </View>
-                )}
-              </Pressable>
-            ))}
-          </View>
-
-          <Pressable 
-            style={({pressed}) => [styles.cancelBtn, pressed && { transform: [{translateX: 2}, {translateY: 2}] }]} 
-            onPress={onClose}
-          >
-            <Text style={styles.cancelBtnText}>Cancel</Text>
-          </Pressable>
-        </View>
-      </View>
+        </Pressable>
+      </Pressable>
     </Modal>
   );
 };
@@ -65,120 +86,141 @@ export const FolderColorModal: React.FC<FolderColorModalProps> = ({ isOpen, onCl
 const styles = StyleSheet.create({
   modalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.4)',
+    backgroundColor: 'rgba(0,0,0,0.45)',
     justifyContent: 'center',
     alignItems: 'center',
-    padding: 20,
+    padding: 24,
+  },
+  modalWrap: {
+    width: '100%',
+    maxWidth: 310,
+    position: 'relative',
+  },
+  modalShadow: {
+    position: 'absolute',
+    top: 5,
+    left: 5,
+    right: -5,
+    bottom: -5,
+    backgroundColor: '#000',
+    borderRadius: 18,
   },
   modalContent: {
-    width: '100%',
-    maxWidth: 400,
     backgroundColor: '#FFFDF9',
-    borderWidth: 4,
+    borderWidth: 3,
     borderColor: '#000',
-    padding: 20,
-    boxShadow: '8px 8px 0px #000', // Web
-    elevation: 10,
+    borderRadius: 18,
+    padding: 16,
+  },
+  headerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 14,
   },
   modalTitle: {
-    fontSize: 22,
+    fontSize: 18,
     fontWeight: '900',
-    marginBottom: 20,
     color: '#000',
-    textAlign: 'center',
+  },
+  closeBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 9,
+    borderWidth: 2,
+    borderColor: '#000',
+    backgroundColor: '#FFF',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   previewContainer: {
-    width: 150,
-    height: 150,
+    width: 102,
+    height: 96,
     alignSelf: 'center',
-    marginBottom: 30,
+    marginBottom: 16,
+    marginTop: 4,
     position: 'relative',
   },
   previewShadow: {
     position: 'absolute',
-    top: 6, left: 6, right: -6, bottom: -6,
+    top: 4,
+    left: 4,
+    right: -4,
+    bottom: -4,
     backgroundColor: '#000',
-    borderTopRightRadius: 20,
+    borderTopRightRadius: 14,
     borderBottomLeftRadius: 10,
     borderBottomRightRadius: 10,
   },
   previewCard: {
     flex: 1,
-    borderWidth: 4,
+    borderWidth: 3,
     borderColor: '#000',
-    borderTopRightRadius: 20,
+    borderTopRightRadius: 14,
     borderBottomLeftRadius: 10,
     borderBottomRightRadius: 10,
-    padding: 15,
+    padding: 10,
     justifyContent: 'center',
     alignItems: 'center',
   },
   previewTopTab: {
     position: 'absolute',
-    top: -4, left: -4, width: '60%', height: 25,
-    borderWidth: 4,
+    top: -3,
+    left: -3,
+    width: '58%',
+    height: 18,
+    borderWidth: 3,
     borderColor: '#000',
-    borderTopLeftRadius: 10,
-    borderTopRightRadius: 20,
-    borderBottomWidth: 4,
+    borderTopLeftRadius: 8,
+    borderTopRightRadius: 14,
     zIndex: -1,
   },
   previewIcon: {
-    marginBottom: 10,
+    marginBottom: 6,
   },
   previewTitle: {
-    fontSize: 16,
-    fontWeight: 'bold',
+    fontSize: 12,
+    fontWeight: '800',
     color: '#000',
     textAlign: 'center',
-  },
-  colorLabel: {
-    fontSize: 16,
-    fontWeight: 'bold',
-    marginBottom: 15,
   },
   colorGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     justifyContent: 'center',
-    gap: 15,
-    marginBottom: 30,
+    gap: 12,
+    paddingVertical: 4,
   },
   colorCircleWrapper: {
     position: 'relative',
   },
   colorCircle: {
-    width: 50,
-    height: 50,
-    borderRadius: 25,
-    borderWidth: 3,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    borderWidth: 2.5,
     borderColor: '#000',
+  },
+  colorCircleActive: {
+    borderWidth: 3.5,
   },
   activeCheck: {
     position: 'absolute',
-    bottom: -5, right: -5,
+    bottom: -3,
+    right: -3,
     backgroundColor: '#000',
-    width: 24, height: 24,
-    borderRadius: 12,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
     justifyContent: 'center',
     alignItems: 'center',
-    borderWidth: 2,
+    borderWidth: 1.5,
     borderColor: '#FFF',
   },
   pressedEffect: {
-    transform: [{ scale: 0.9 }],
+    transform: [{ scale: 0.94 }],
   },
-  cancelBtn: {
-    backgroundColor: '#FFF',
-    borderWidth: 3,
-    borderColor: '#000',
-    paddingVertical: 12,
-    alignItems: 'center',
-    width: '100%',
-  },
-  cancelBtnText: {
-    fontSize: 18,
-    fontWeight: 'bold',
-    color: '#000',
+  pressedSmall: {
+    transform: [{ translateX: 1.5 }, { translateY: 1.5 }],
   },
 });

@@ -81,7 +81,7 @@ export const AlertsScreen: React.FC<AlertsScreenProps> = ({
         </View>
       </View>
 
-      <ScrollView contentContainerStyle={{ paddingBottom: 100 }}>
+      <ScrollView contentContainerStyle={{ paddingBottom: 20 }}>
         {alerts.length === 0 ? (
           <View style={{ alignItems: 'center', marginTop: 50 }}>
             <Feather name="bell-off" size={64} color={theme.border} />

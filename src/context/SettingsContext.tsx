@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { supabase } from '../lib/supabase';
 
 export type ThemeType = 'light' | 'dark' | 'system';
 
@@ -32,6 +33,8 @@ export interface ConnectedAccount {
   email: string;
   name: string;
   avatarUrl?: string;
+  accessToken?: string;
+  refreshToken?: string;
 }
 
 export interface NotificationPrefs {
@@ -62,6 +65,7 @@ interface SettingsContextType {
   removeAccount: (id: string) => void;
   activeAccountId: string | null;
   setActiveAccountId: (id: string) => void;
+  switchAccount: (id: string) => Promise<{ ok: boolean; needsReauth?: boolean; error?: string }>;
 
   // BYOK
   apiKeys: ApiKey[];
@@ -95,10 +99,9 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [themeMode, setThemeMode] = useState<ThemeType>('light');
   const [activePaletteId, setActivePaletteId] = useState<string>('default');
   
-  const [accounts, setAccounts] = useState<ConnectedAccount[]>([
-    { id: '1', email: 'user@example.com', name: 'Demo User' }
-  ]);
-  const [activeAccountId, setActiveAccountId] = useState<string | null>('1');
+  const [accounts, setAccounts] = useState<ConnectedAccount[]>([]);
+  const [activeAccountId, setActiveAccountId] = useState<string | null>(null);
+  const [accountsLoaded, setAccountsLoaded] = useState<boolean>(false);
   
   const [apiKeys, setApiKeys] = useState<ApiKey[]>([]);
   const [syncEnabledFolders, setSyncEnabledFolders] = useState<Record<string, boolean>>({});
@@ -115,6 +118,99 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [isGlobalPomodoroActive, setIsGlobalPomodoroActive] = useState<boolean>(false);
   const [globalPomodoroTimeLeft, setGlobalPomodoroTimeLeft] = useState<number>(25 * 60);
   const [globalPomodoroMode, setGlobalPomodoroMode] = useState<'focus' | 'break' | 'off'>('off');
+
+  const upsertAccountFromUser = (
+    prev: ConnectedAccount[],
+    acc: ConnectedAccount
+  ): ConnectedAccount[] => {
+    const cleaned = prev.filter(
+      a => !(a.id === '1' && a.email === 'user@example.com')
+    );
+    const idx = cleaned.findIndex(
+      a => a.id === acc.id || a.email.toLowerCase() === acc.email.toLowerCase()
+    );
+    if (idx >= 0) {
+      const next = [...cleaned];
+      next[idx] = {
+        ...next[idx],
+        ...acc,
+        accessToken: acc.accessToken ?? next[idx].accessToken,
+        refreshToken: acc.refreshToken ?? next[idx].refreshToken,
+      };
+      return next;
+    }
+    if (cleaned.length >= 2) return cleaned;
+    return [...cleaned, acc];
+  };
+
+  useEffect(() => {
+    let mounted = true;
+    const initAccounts = async () => {
+      try {
+        const raw = await AsyncStorage.getItem('cardly_connected_accounts');
+        if (raw && mounted) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            setAccounts(parsed);
+          }
+        }
+      } catch {
+        // Ignore storage read errors
+      }
+
+      try {
+        const { data: { session } } = await supabase.auth.getSession();
+        const user = session?.user;
+        if (mounted && user && !user.is_anonymous && user.email) {
+          const realAcc: ConnectedAccount = {
+            id: user.id,
+            email: user.email,
+            name: user.user_metadata?.full_name || user.user_metadata?.name || user.email.split('@')[0],
+            avatarUrl: user.user_metadata?.avatar_url || user.user_metadata?.picture,
+            accessToken: session.access_token,
+            refreshToken: session.refresh_token,
+          };
+          setAccounts(prev => upsertAccountFromUser(prev, realAcc));
+          setActiveAccountId(user.id);
+        }
+      } catch {
+        // Ignore auth read errors
+      } finally {
+        if (mounted) setAccountsLoaded(true);
+      }
+    };
+
+    void initAccounts();
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      if (!mounted) return;
+      const user = nextSession?.user;
+      if (user && !user.is_anonymous && user.email) {
+        const realAcc: ConnectedAccount = {
+          id: user.id,
+          email: user.email,
+          name: user.user_metadata?.full_name || user.user_metadata?.name || user.email.split('@')[0],
+          avatarUrl: user.user_metadata?.avatar_url || user.user_metadata?.picture,
+          accessToken: nextSession.access_token,
+          refreshToken: nextSession.refresh_token,
+        };
+        setAccounts(prev => upsertAccountFromUser(prev, realAcc));
+        setActiveAccountId(user.id);
+      } else if (!nextSession) {
+        setActiveAccountId(null);
+      }
+    });
+
+    return () => {
+      mounted = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!accountsLoaded) return;
+    void AsyncStorage.setItem('cardly_connected_accounts', JSON.stringify(accounts));
+  }, [accounts, accountsLoaded]);
 
   useEffect(() => {
     AsyncStorage.getItem('cardly_global_pomodoro').then(data => {
@@ -140,12 +236,75 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const currentTheme = THEMES.find(t => t.id === activePaletteId) || THEMES[0];
 
   const addAccount = (acc: ConnectedAccount) => {
-    if (accounts.length >= 2) return;
-    setAccounts(prev => [...prev, acc]);
+    setAccounts(prev => upsertAccountFromUser(prev, acc));
+  };
+
+  const switchAccount = async (
+    id: string
+  ): Promise<{ ok: boolean; needsReauth?: boolean; error?: string }> => {
+    const target = accounts.find(a => a.id === id);
+    if (!target) return { ok: false, error: 'Account not found.' };
+
+    // Snapshot current session tokens before switching away (refresh tokens rotate)
+    try {
+      const { data: { session: currentSession } } = await supabase.auth.getSession();
+      if (currentSession?.user && !currentSession.user.is_anonymous && currentSession.user.email) {
+        const currentAcc: ConnectedAccount = {
+          id: currentSession.user.id,
+          email: currentSession.user.email,
+          name:
+            currentSession.user.user_metadata?.full_name ||
+            currentSession.user.user_metadata?.name ||
+            currentSession.user.email.split('@')[0],
+          avatarUrl:
+            currentSession.user.user_metadata?.avatar_url ||
+            currentSession.user.user_metadata?.picture,
+          accessToken: currentSession.access_token,
+          refreshToken: currentSession.refresh_token,
+        };
+        setAccounts(prev => upsertAccountFromUser(prev, currentAcc));
+      }
+    } catch {
+      // Proceed with switch attempt even if snapshot failed
+    }
+
+    if (!target.refreshToken) {
+      return { ok: false, needsReauth: true };
+    }
+
+    try {
+      const { data, error } = await supabase.auth.setSession({
+        access_token: target.accessToken || '',
+        refresh_token: target.refreshToken,
+      });
+
+      if (error || !data.session || !data.user) {
+        return { ok: false, needsReauth: true, error: error?.message };
+      }
+
+      const refreshedAcc: ConnectedAccount = {
+        ...target,
+        id: data.user.id,
+        email: data.user.email || target.email,
+        accessToken: data.session.access_token,
+        refreshToken: data.session.refresh_token,
+      };
+      setAccounts(prev => upsertAccountFromUser(prev, refreshedAcc));
+      setActiveAccountId(data.user.id);
+      return { ok: true };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Failed to switch account.' };
+    }
   };
 
   const removeAccount = (id: string) => {
-    setAccounts(prev => prev.filter(a => a.id !== id));
+    setAccounts(prev => {
+      const next = prev.filter(a => a.id !== id);
+      if (activeAccountId === id) {
+        setActiveAccountId(next[0]?.id ?? null);
+      }
+      return next;
+    });
   };
 
   const toggleFolderSync = (folderId: string) => {
@@ -168,7 +327,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       themeMode, setThemeMode,
       activePaletteId, setActivePaletteId,
       currentTheme,
-      accounts, addAccount, removeAccount, activeAccountId, setActiveAccountId,
+      accounts, addAccount, removeAccount, activeAccountId, setActiveAccountId, switchAccount,
       apiKeys, setApiKeys,
       syncEnabledFolders, toggleFolderSync,
       notificationPrefs, setNotificationPrefs,

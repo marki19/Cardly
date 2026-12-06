@@ -1,9 +1,10 @@
-# Ignore all env files with API secrets
+# Ignore all env files and private keys
 *.env
 *.env.*
 ai-api.env
 .env
 .env*.local
+*-firebase-adminsdk-*.json
 
 # Ignore backend edge functions and migrations (not needed in mobile APK)
 supabase/
