@@ -43,11 +43,12 @@ jobs:
         run: npm ci
 
       - name: Decode google-services.json (if secret provided)
-        if: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 != '' }}
         env:
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
-          printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n' | base64 -d > google-services.json
+          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n' | base64 -d > google-services.json
+          fi
 
       - name: Expo Prebuild (Android)
         env:
@@ -67,24 +68,25 @@ jobs:
           ./gradlew assembleRelease -PreactNativeArchitectures=${{ matrix.abi }} --no-daemon
 
       - name: Sign APK with release keystore (if secret provided)
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > android/app/release.keystore
-          BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME/build-tools"/* | sort -V | tail -n 1)
-          "$BUILD_TOOLS_DIR/apksigner" sign \
-            --ks android/app/release.keystore \
-            --ks-key-alias "$ANDROID_KEY_ALIAS" \
-            --ks-pass "env:ANDROID_KEYSTORE_PASSWORD" \
-            --key-pass "env:ANDROID_KEY_PASSWORD" \
-            --out "android/app/build/outputs/apk/release/app-release-signed.apk" \
-            "android/app/build/outputs/apk/release/app-release.apk"
-          mv "android/app/build/outputs/apk/release/app-release-signed.apk" "android/app/build/outputs/apk/release/app-release.apk"
-          "$BUILD_TOOLS_DIR/apksigner" verify --print-certs "android/app/build/outputs/apk/release/app-release.apk"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > android/app/release.keystore
+            BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME/build-tools"/* | sort -V | tail -n 1)
+            "$BUILD_TOOLS_DIR/apksigner" sign \
+              --ks android/app/release.keystore \
+              --ks-key-alias "$ANDROID_KEY_ALIAS" \
+              --ks-pass "env:ANDROID_KEYSTORE_PASSWORD" \
+              --key-pass "env:ANDROID_KEY_PASSWORD" \
+              --out "android/app/build/outputs/apk/release/app-release-signed.apk" \
+              "android/app/build/outputs/apk/release/app-release.apk"
+            mv "android/app/build/outputs/apk/release/app-release-signed.apk" "android/app/build/outputs/apk/release/app-release.apk"
+            "$BUILD_TOOLS_DIR/apksigner" verify --print-certs "android/app/build/outputs/apk/release/app-release.apk"
+          fi
 
       - name: Rename and stage APK
         run: |
