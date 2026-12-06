@@ -47,7 +47,36 @@
         }
       ],
       "expo-status-bar",
-      "@react-native-google-signin/google-signin"
+      "@react-native-google-signin/google-signin",
+      [
+        "react-native-android-widget",
+        {
+          "widgets": [
+            {
+              "name": "CreditsWidget",
+              "label": "Cardly Credits",
+              "description": "Shows your available Cardly AI balance",
+              "minWidth": "180dp",
+              "minHeight": "80dp",
+              "targetCellWidth": 3,
+              "targetCellHeight": 1,
+              "resizeMode": "horizontal|vertical",
+              "widgetCategory": "home_screen|keyguard"
+            },
+            {
+              "name": "FlashcardWidget",
+              "label": "Cardly Flashcards",
+              "description": "Tap to flip cached flashcards on your home screen",
+              "minWidth": "250dp",
+              "minHeight": "140dp",
+              "targetCellWidth": 4,
+              "targetCellHeight": 2,
+              "resizeMode": "horizontal|vertical",
+              "widgetCategory": "home_screen|keyguard"
+            }
+          ]
+        }
+      ]
     ]
   }
 }

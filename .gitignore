@@ -60,8 +60,9 @@ scorecard.png
 /ios
 /android
 
-# Firebase Admin SDK private keys — never commit or bundle
+# Firebase Admin SDK private keys & Google Services config — never commit
 *-firebase-adminsdk-*.json
+google-services.json
 
 # tasteskill working files (screenshots, draws, backups)
 .taste-skill/

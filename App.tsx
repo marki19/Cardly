@@ -43,6 +43,15 @@ import { useWorkspace } from './src/hooks/useWorkspace';
 import { useAlerts } from './src/hooks/useAlerts';
 import { logger } from './src/utils/logger';
 import { checkForAppUpdate } from './src/utils/updateChecker';
+import {
+  setupNotificationChannels,
+  showIncomingMessageNotification,
+  syncStudyReminders,
+} from './src/utils/notifications';
+import {
+  saveWidgetCredits,
+  syncWidgetFlashcardsFromCache,
+} from './src/widgets/widgetStorage';
 import * as Notifications from 'expo-notifications';
 
 
@@ -241,7 +250,7 @@ function MainApp({ session }: { session: Session }) {
       // Check admin status (and ensure profile row exists after DB resets)
       const { data: profile } = await supabase
         .from('profiles')
-        .select('role, is_admin, avatar_url')
+        .select('role, is_admin, avatar_url, credits')
         .eq('id', session.user.id)
         .maybeSingle();
 
@@ -272,6 +281,12 @@ function MainApp({ session }: { session: Session }) {
       }
       
       setIsAdmin(profile?.role === 'admin' || profile?.is_admin === true);
+      void saveWidgetCredits({
+        creditsCents: typeof profile?.credits === 'number' ? profile.credits : (session.user.is_anonymous ? 100 : 1000),
+        dailyCapCents: session.user.is_anonymous ? 100 : 1000,
+        isGuest: Boolean(session.user.is_anonymous),
+      });
+      void syncWidgetFlashcardsFromCache();
       registerForPushNotifications(session.user.id);
     };
     setupAuth();
@@ -437,6 +452,15 @@ function MainApp({ session }: { session: Session }) {
               ).then(() => refreshUnreadInbox());
             } else {
               void refreshUnreadInbox();
+              if (pushEnabledRef.current) {
+                void showIncomingMessageNotification({
+                  senderId: msg.sender_id,
+                  conversationId: msg.conversation_id,
+                  content: msg.content,
+                  attachmentType: msg.attachment_type,
+                  folderTitle: msg.attachment_payload?.folderTitle,
+                });
+              }
             }
           }
         }
@@ -459,6 +483,7 @@ function MainApp({ session }: { session: Session }) {
   }, [activeChat?.id, session?.user?.id, session?.user?.is_anonymous, refreshUnreadInbox]);
 
   useEffect(() => {
+    void setupNotificationChannels();
     void checkForAppUpdate((updateAlert) => {
       setAlerts((prev) =>
         prev.some((a) => a.id === updateAlert.id) ? prev : [updateAlert, ...prev]
@@ -466,8 +491,31 @@ function MainApp({ session }: { session: Session }) {
     });
 
     if (Platform.OS === 'web') return;
-    const sub = Notifications.addNotificationResponseReceivedListener((response) => {
-      const url = response?.notification?.request?.content?.data?.url;
+    const sub = Notifications.addNotificationResponseReceivedListener(async (response) => {
+      const data = response?.notification?.request?.content?.data as any;
+      if (data?.type === 'message' && data?.conversationId && data?.senderId) {
+        let otherUser: any = { id: data.senderId, display_name: null, username: null };
+        try {
+          const { data: profiles } = await supabase.rpc('get_public_profiles', {
+            p_ids: [data.senderId],
+          });
+          if (Array.isArray(profiles) && profiles[0]) {
+            otherUser = profiles[0];
+          }
+        } catch {
+          // Fallback to id-only stub
+        }
+        setScreen('INBOX');
+        setCurrentTab('mail');
+        setActiveChat({ id: data.conversationId, otherUser });
+        return;
+      }
+      if (data?.type === 'review_reminder' || data?.type === 'streak_reminder') {
+        setScreen('HOME');
+        setCurrentTab('home');
+        return;
+      }
+      const url = data?.url;
       if (typeof url === 'string' && url.startsWith('https://')) {
         void Linking.openURL(url);
       }
@@ -486,10 +534,20 @@ function MainApp({ session }: { session: Session }) {
   } = useLayout();
   const { 
     currentTheme, syncEnabledFolders, toggleFolderSync,
+    notificationPrefs,
     isGlobalPomodoroActive, setIsGlobalPomodoroActive,
     globalPomodoroTimeLeft, setGlobalPomodoroTimeLeft,
     globalPomodoroMode, setGlobalPomodoroMode
   } = useSettings();
+  const pushEnabledRef = useRef(notificationPrefs.pushEnabled);
+  pushEnabledRef.current = notificationPrefs.pushEnabled;
+
+  useEffect(() => {
+    void syncStudyReminders({
+      streakCount: streakData?.streakCount ?? 0,
+      enabled: notificationPrefs.dailyReminders,
+    });
+  }, [streakData?.streakCount, notificationPrefs.dailyReminders]);
   const styles = React.useMemo(() => getStyles(currentTheme), [currentTheme]);
 
   // Global Pomodoro Ticker

@@ -11,6 +11,7 @@ import {
 import { useSettings, THEMES, ThemePalette, ApiKey, ConnectedAccount } from '../context/SettingsContext';
 import { supabase } from '../lib/supabase';
 import { getCacheStats, clearCache, setCacheLimit, CURRENT_CACHE_LIMIT, CacheStats } from '../utils/aiCache';
+import { sendSampleNotification } from '../utils/notifications';
 
 const GOOGLE_WEB_CLIENT_ID = process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID;
 
@@ -620,6 +621,37 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           </View>
         </View>
       ))}
+
+      <View style={{ position: 'relative', marginTop: 8, marginBottom: 24 }}>
+        <View style={[styles.cardShadow, { borderRadius: 14 }]} />
+        <Pressable
+          style={({ pressed }) => [
+            {
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 8,
+              backgroundColor: '#4ECDC4',
+              borderWidth: 3,
+              borderColor: currentTheme.border,
+              borderRadius: 14,
+              paddingVertical: 14,
+            },
+            pressed && styles.pressedEffect,
+          ]}
+          onPress={async () => {
+            const res = await sendSampleNotification();
+            if (res.ok) {
+              Alert.alert('Test Scheduled', 'Lock your screen or wait 3 seconds to see the sample notification.');
+            } else {
+              Alert.alert('Notification Error', res.error || 'Could not send test notification.');
+            }
+          }}
+        >
+          <Feather name="bell" size={18} color="#000" />
+          <Text style={{ fontSize: 15, fontWeight: '900', color: '#000' }}>Send Sample Notification (3s)</Text>
+        </Pressable>
+      </View>
     </ScrollView>
   );
 

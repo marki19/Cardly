@@ -4,7 +4,7 @@
  */
 
 export type FlashcardType = 'mcq' | 'identification' | 'fill_blank';
-export type StudyQuestionMode = FlashcardType | 'mixed';
+export type StudyQuestionMode = FlashcardType | 'mixed' | 'flip';
 
 export interface FlashcardMCQ {
   type?: FlashcardType;

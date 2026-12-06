@@ -9,6 +9,7 @@ import { useSettings, ThemePalette } from '../context/SettingsContext';
 import { NeoAlert, NeoAlertButton } from './NeoAlert';
 import { sanitizeFlashcards, isTypedAnswerCorrect } from '../utils/flashcardSanitize';
 import type { FlashcardMCQ, StudyQuestionMode } from '../utils/flashcardSanitize';
+import { markStudiedTodayAndRefreshReminders } from '../utils/notifications';
 
 // Each card gets a colour pair: [outer frame, inner face]
 const CARD_PALETTES: [string, string][] = [
@@ -79,6 +80,17 @@ const FlashcardRun: React.FC<RunProps> = ({
   const [typedInput, setTypedInput] = useState('');
   const [showHint, setShowHint] = useState(false);
   const [overriddenCorrect, setOverriddenCorrect] = useState(false);
+  const [isFlipped, setIsFlipped] = useState(false);
+  const [flipAnim] = useState(() => new Animated.Value(0));
+
+  useEffect(() => {
+    Animated.spring(flipAnim, {
+      toValue: isFlipped ? 1 : 0,
+      friction: 8,
+      tension: 65,
+      useNativeDriver: true,
+    }).start();
+  }, [isFlipped, flipAnim]);
   const [cardTimeLeft, setCardTimeLeft] = useState(fcTimerSecs);
   const [sessionTimeLeft, setSessionTimeLeft] = useState(fcSessionTimerMins ? fcSessionTimerMins * 60 : 0);
   const [isDone, setIsDone] = useState(false);
@@ -91,6 +103,15 @@ const FlashcardRun: React.FC<RunProps> = ({
   const [deferredCount, setDeferredCount] = useState(0);
   const [neoAlertState, setNeoAlertState] = useState<{ title: string; message: string; buttons?: NeoAlertButton[] } | null>(null);
 
+  const { notificationPrefs } = useSettings();
+  const hasMarkedStudiedRef = useRef(false);
+  useEffect(() => {
+    if (!hasMarkedStudiedRef.current && (correctCount + wrongCount > 0 || isDone)) {
+      hasMarkedStudiedRef.current = true;
+      void markStudiedTodayAndRefreshReminders(0, notificationPrefs.dailyReminders);
+    }
+  }, [correctCount, wrongCount, isDone, notificationPrefs.dailyReminders]);
+
   // Auto-advance after a correct answer. Written only from handlers, never
   // during render, and cleared on unmount so a late tick can't set state on a
   // dead modal.
@@ -101,7 +122,8 @@ const FlashcardRun: React.FC<RunProps> = ({
 
   const total = queue.length;
   const currentCard = queue[currentIndex];
-  const isTypedCard = Boolean(
+  const isFlipCard = studyMode === 'flip';
+  const isTypedCard = !isFlipCard && Boolean(
     currentCard &&
       (currentCard.type === 'identification' ||
         currentCard.type === 'fill_blank' ||
@@ -178,18 +200,22 @@ const FlashcardRun: React.FC<RunProps> = ({
   // Both are plain countdowns; the timeout side effect happens inside the
   // tick callback, never synchronously in the effect body.
   useEffect(() => {
-    if (isDone || isRevealed || total === 0 || fcTimerSecs <= 0) return;
+    if (isDone || isRevealed || (isFlipCard && isFlipped) || total === 0 || fcTimerSecs <= 0) return;
     const t = setTimeout(() => {
       if (cardTimeLeft <= 1) {
         setCardTimeLeft(0);
-        setWrongCount(c => c + 1);
-        setSelectedAnswer(FLASHCARD_TIMEOUT);
+        if (isFlipCard) {
+          setIsFlipped(true);
+        } else {
+          setWrongCount(c => c + 1);
+          setSelectedAnswer(FLASHCARD_TIMEOUT);
+        }
       } else {
         setCardTimeLeft(p => p - 1);
       }
     }, 1000);
     return () => clearTimeout(t);
-  }, [isDone, isRevealed, total, currentIndex, fcTimerSecs, cardTimeLeft]);
+  }, [isDone, isRevealed, isFlipCard, isFlipped, total, currentIndex, fcTimerSecs, cardTimeLeft]);
 
   useEffect(() => {
     if (isDone || total === 0 || !(fcSessionTimerMins && fcSessionTimerMins > 0)) return;
@@ -214,6 +240,9 @@ const FlashcardRun: React.FC<RunProps> = ({
     setTypedInput('');
     setShowHint(false);
     setOverriddenCorrect(false);
+    flipAnim.stopAnimation();
+    flipAnim.setValue(0);
+    setIsFlipped(false);
     setCardTimeLeft(fcTimerSecs);
 
     if (isSkip && fcSkipEnabled) {
@@ -293,12 +322,33 @@ const FlashcardRun: React.FC<RunProps> = ({
     setTypedInput('');
     setShowHint(false);
     setOverriddenCorrect(false);
+    flipAnim.stopAnimation();
+    flipAnim.setValue(0);
+    setIsFlipped(false);
     setCorrectCount(0);
     setWrongCount(0);
     setAnswerHistory([]);
     setDeferredCount(0);
     setCardTimeLeft(fcTimerSecs);
     setIsDone(false);
+  };
+
+  const handleFlipGrade = (gotIt: boolean) => {
+    if (!currentCard) return;
+    setAnswerHistory(prev => [
+      ...prev,
+      {
+        card: currentCard,
+        userAnswer: gotIt ? currentCard.correct_answer : 'Missed',
+        isCorrect: gotIt,
+      },
+    ]);
+    if (gotIt) {
+      setCorrectCount(c => c + 1);
+    } else {
+      setWrongCount(c => c + 1);
+    }
+    nextCard(false);
   };
 
   const handleSkip = () => {
@@ -566,13 +616,146 @@ const FlashcardRun: React.FC<RunProps> = ({
   };
 
   const cardBadgeLabel =
-    currentCard.type === 'fill_blank' || (!currentCard.type && studyMode === 'fill_blank')
+    isFlipCard
+      ? (isFlipped ? `ANSWER · ${Math.min(currentIndex + 1, total)}` : `FLASHCARD · ${Math.min(currentIndex + 1, total)}`)
+      : currentCard.type === 'fill_blank' || (!currentCard.type && studyMode === 'fill_blank')
       ? `FILL IN THE BLANK · ${Math.min(currentIndex + 1, total)}`
       : isTypedCard
       ? `IDENTIFICATION · ${Math.min(currentIndex + 1, total)}`
       : `QUESTION ${Math.min(currentIndex + 1, total)}`;
 
-  const questionCard = (
+  const frontRotateY = flipAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: ['0deg', '180deg'],
+  });
+  const backRotateY = flipAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: ['180deg', '360deg'],
+  });
+  const frontOpacity = flipAnim.interpolate({
+    inputRange: [0, 0.49, 0.5, 1],
+    outputRange: [1, 1, 0, 0],
+  });
+  const backOpacity = flipAnim.interpolate({
+    inputRange: [0, 0.49, 0.5, 1],
+    outputRange: [0, 0, 1, 1],
+  });
+
+  const questionCard = isFlipCard ? (
+    <View style={[styles.deckStage, isLandscape && { marginTop: 0, minHeight: 220 }]}>
+      {/* Stacked physical deck cards behind the active card */}
+      <View
+        pointerEvents="none"
+        style={[
+          styles.deckLayer,
+          styles.deckLayerBack2,
+          { borderColor: theme.border, backgroundColor: '#B19BFF' },
+          isLandscape && { minHeight: 205 },
+        ]}
+      />
+      <View
+        pointerEvents="none"
+        style={[
+          styles.deckLayer,
+          styles.deckLayerBack1,
+          { borderColor: theme.border, backgroundColor: '#4ECDC4' },
+          isLandscape && { minHeight: 205 },
+        ]}
+      />
+
+      <Pressable
+        onPress={() => setIsFlipped(f => !f)}
+        accessibilityRole="button"
+        accessibilityLabel={isFlipped ? 'Flip card to question' : 'Flip card to answer'}
+        style={[styles.flipCardHitArea, isLandscape && { minHeight: 210 }]}
+      >
+        {/* Front Face (Question) */}
+        <Animated.View
+          pointerEvents={isFlipped ? 'none' : 'auto'}
+          style={[
+            styles.flipFace,
+            {
+              backgroundColor: outerColor,
+              borderColor: theme.border,
+              opacity: frontOpacity,
+              transform: [{ perspective: 1100 }, { rotateY: frontRotateY }],
+            },
+            isLandscape && { minHeight: 210, padding: 18 },
+          ]}
+        >
+          <View style={styles.flipFaceTopRow}>
+            <View style={[styles.flipBadge, { borderColor: theme.border, backgroundColor: '#FFFDF9' }]}>
+              <Text style={styles.flipBadgeText}>QUESTION</Text>
+            </View>
+            <View style={[styles.flipCounterPill, { borderColor: theme.border }]}>
+              <Text style={styles.flipCounterText}>
+                {Math.min(currentIndex + 1, total)} / {total}
+              </Text>
+            </View>
+          </View>
+
+          <View style={styles.flipFaceCenter}>
+            <View style={[styles.flipPaperBox, { borderColor: theme.border, backgroundColor: innerColor }]}>
+              <Text
+                style={[styles.flipQuestionText, isLandscape && { fontSize: 18, lineHeight: 25 }]}
+                accessibilityRole="header"
+              >
+                {currentCard.question}
+              </Text>
+            </View>
+          </View>
+
+          <View style={styles.flipHintRow}>
+            <Feather name="refresh-cw" size={12} color="#000" />
+            <Text style={styles.flipHintText}>Tap card to flip</Text>
+          </View>
+        </Animated.View>
+
+        {/* Back Face (Answer) */}
+        <Animated.View
+          pointerEvents={isFlipped ? 'auto' : 'none'}
+          style={[
+            styles.flipFace,
+            styles.flipFaceBack,
+            {
+              backgroundColor: '#C1FF9B',
+              borderColor: theme.border,
+              opacity: backOpacity,
+              transform: [{ perspective: 1100 }, { rotateY: backRotateY }],
+            },
+            isLandscape && { minHeight: 210, padding: 18 },
+          ]}
+        >
+          <View style={styles.flipFaceTopRow}>
+            <View style={[styles.flipBadge, { borderColor: theme.border, backgroundColor: '#FFFDF9' }]}>
+              <Text style={styles.flipBadgeText}>ANSWER</Text>
+            </View>
+            <View style={[styles.flipCounterPill, { borderColor: theme.border }]}>
+              <Text style={styles.flipCounterText}>
+                {Math.min(currentIndex + 1, total)} / {total}
+              </Text>
+            </View>
+          </View>
+
+          <View style={styles.flipFaceCenter}>
+            <View style={[styles.flipPaperBox, { borderColor: theme.border, backgroundColor: '#FFFDF9' }]}>
+              <Text style={[styles.flipAnswerText, isLandscape && { fontSize: 19, lineHeight: 26 }]}>
+                {currentCard.correct_answer}
+              </Text>
+              {!!currentCard.explanation && (
+                <Text style={styles.flipWhyText}>{currentCard.explanation}</Text>
+              )}
+            </View>
+          </View>
+
+          <View style={styles.flipHintRow}>
+            <Feather name="refresh-cw" size={12} color="#000" />
+            <Text style={styles.flipHintText}>Tap card to see question</Text>
+          </View>
+        </Animated.View>
+      </Pressable>
+    </View>
+  ) : (
     <View style={[styles.cardWrapper, isLandscape && { marginTop: 0 }]}>
       <View style={[styles.cardOuter, { backgroundColor: outerColor, borderColor: theme.border }, isLandscape && { padding: 8, borderRadius: 18 }]}>
         <View style={[styles.cardInner, { backgroundColor: innerColor, borderColor: theme.border }, isLandscape && { minHeight: 140, padding: 18, paddingTop: 36, borderRadius: 14 }]}>
@@ -587,7 +770,36 @@ const FlashcardRun: React.FC<RunProps> = ({
     </View>
   );
 
-  const optionsList = isTypedCard ? (
+  const optionsList = isFlipCard ? (
+    isFlipped ? (
+      <View style={[styles.optionsList, isLandscape && { marginTop: 0, gap: 10 }]}>
+        <View style={styles.flipActionsRow}>
+          <Pressable
+            onPress={() => handleFlipGrade(false)}
+            style={({ pressed }) => [
+              styles.flipGradeBtn,
+              { backgroundColor: '#FF9EBB', borderColor: theme.border },
+              pressed && styles.pressed,
+            ]}
+          >
+            <Feather name="x" size={18} color="#000" />
+            <Text style={styles.flipGradeText}>Missed</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => handleFlipGrade(true)}
+            style={({ pressed }) => [
+              styles.flipGradeBtn,
+              { backgroundColor: '#C1FF9B', borderColor: theme.border },
+              pressed && styles.pressed,
+            ]}
+          >
+            <Feather name="check" size={18} color="#000" />
+            <Text style={styles.flipGradeText}>Got it</Text>
+          </Pressable>
+        </View>
+      </View>
+    ) : null
+  ) : isTypedCard ? (
     <View style={[styles.optionsList, isLandscape && { marginTop: 0, gap: 10 }]}>
       <View style={[styles.typedBox, { borderColor: theme.border, backgroundColor: isRevealed ? (isCorrect ? '#EAF9E4' : '#FFE9EE') : '#FFF' }]}>
         <Text style={styles.typedLabel}>YOUR ANSWER (EXACT SPELLING)</Text>
@@ -664,7 +876,7 @@ const FlashcardRun: React.FC<RunProps> = ({
     </View>
   );
 
-  const revealPanel = isRevealed ? (
+  const revealPanel = !isFlipCard && isRevealed ? (
     <View style={[styles.revealPanel, { borderColor: theme.border, backgroundColor: isCorrect ? '#EAF9E4' : '#FFE9EE' }, isLandscape && { marginTop: 10, padding: 12 }]}>
       <View style={[styles.revealHead, isLandscape && { marginBottom: 6 }]}>
         <Feather name={isCorrect ? 'check-circle' : isTimeout ? 'clock' : 'x-circle'} size={17} color="#000" />
@@ -777,6 +989,11 @@ const FlashcardRun: React.FC<RunProps> = ({
                 {optionsList}
               </ScrollView>
             </View>
+          ) : isFlipCard ? (
+            <View style={[styles.flipFullViewport, { paddingBottom: isFlipped ? 18 : 68 }]}>
+              {questionCard}
+              {optionsList}
+            </View>
           ) : (
             <ScrollView style={styles.scroll} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.scrollContent}>
               {questionCard}
@@ -787,23 +1004,25 @@ const FlashcardRun: React.FC<RunProps> = ({
         </KeyboardAvoidingView>
 
         {/* ── Draggable Floating Action Button ──────────── */}
-        <Animated.View
-          {...fabPanHandlers}
-          style={[
-            styles.floatingFabWrap,
-            { transform: [{ translateX: fabPan.x }, { translateY: fabPan.y }] },
-          ]}
-        >
-          <View
-            style={[styles.floatingFab, { backgroundColor: fabBg, borderColor: theme.border }]}
-            accessibilityRole="button"
-            accessibilityLabel={fabLabel}
+        {!(isFlipCard && isFlipped) && (
+          <Animated.View
+            {...fabPanHandlers}
+            style={[
+              styles.floatingFabWrap,
+              { transform: [{ translateX: fabPan.x }, { translateY: fabPan.y }] },
+            ]}
           >
-            <Feather name="move" size={12} color={fabInk} style={{ opacity: 0.55 }} />
-            <Text style={[styles.floatingFabText, { color: fabInk }]}>{fabLabel}</Text>
-            <Feather name={fabIcon} size={16} color={fabInk} />
-          </View>
-        </Animated.View>
+            <View
+              style={[styles.floatingFab, { backgroundColor: fabBg, borderColor: theme.border }]}
+              accessibilityRole="button"
+              accessibilityLabel={fabLabel}
+            >
+              <Feather name="move" size={12} color={fabInk} style={{ opacity: 0.55 }} />
+              <Text style={[styles.floatingFabText, { color: fabInk }]}>{fabLabel}</Text>
+              <Feather name={fabIcon} size={16} color={fabInk} />
+            </View>
+          </Animated.View>
+        )}
 
       </View>
 
@@ -827,16 +1046,22 @@ export const FlashcardSessionOverlay: React.FC<FlashcardSessionProps> = ({
   visible, flashcards, studyMode = 'mcq', fcTimerSecs, fcSessionTimerMins, fcSkipEnabled, onClose
 }) => {
   const { currentTheme: theme } = useSettings();
+  const { width, height } = useWindowDimensions();
   const deck = useMemo(() => sanitizeFlashcards(flashcards), [flashcards]);
   const [runId, setRunId] = useState(0);
 
-  // Immersive fullscreen ONLY during an active flashcard session; restore on exit
+  // Immersive fullscreen during an active flashcard session (re-assert on rotation)
   useEffect(() => {
     if (!visible) return;
     StatusBar.setHidden(true, 'fade');
     if (Platform.OS === 'android') {
       void NavigationBar.setVisibilityAsync('hidden').catch(() => {});
     }
+  }, [visible, width, height]);
+
+  // Restore system bars when leaving the flashcard session
+  useEffect(() => {
+    if (!visible) return;
     return () => {
       StatusBar.setHidden(false, 'fade');
       if (Platform.OS === 'android') {
@@ -1139,6 +1364,123 @@ const styles = StyleSheet.create({
   revealLabel: { fontSize: 10, fontWeight: '900', letterSpacing: 1, color: '#555', marginBottom: 4 },
   revealAnswer: { fontSize: 15, fontWeight: '900', color: '#000', marginBottom: 12, lineHeight: 21 },
   revealWhy: { fontSize: 14, fontWeight: '600', color: '#333', lineHeight: 20 },
+
+  // ── Flip card mode (3D stacked deck) ──
+  flipFullViewport: {
+    flex: 1,
+    paddingTop: 10,
+    gap: 12,
+  },
+  deckStage: {
+    flex: 1,
+    position: 'relative',
+    minHeight: 240,
+    justifyContent: 'center',
+    paddingHorizontal: 4,
+    paddingBottom: 8,
+  },
+  deckLayer: {
+    position: 'absolute',
+    top: 8,
+    left: 10,
+    right: 10,
+    bottom: 10,
+    borderRadius: 24,
+    borderWidth: 3.5,
+  },
+  deckLayerBack2: {
+    transform: [{ translateY: 10 }, { rotate: '-2deg' }],
+  },
+  deckLayerBack1: {
+    transform: [{ translateY: 5 }, { rotate: '1.5deg' }],
+  },
+  flipCardHitArea: {
+    flex: 1,
+    position: 'relative',
+    minHeight: 220,
+  },
+  flipFace: {
+    flex: 1,
+    minHeight: 220,
+    borderRadius: 24,
+    borderWidth: 3.5,
+    padding: 18,
+    justifyContent: 'space-between',
+    backfaceVisibility: 'hidden',
+  },
+  flipFaceBack: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+  },
+  flipFaceTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  flipBadge: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 99,
+    borderWidth: 2,
+  },
+  flipBadgeText: {
+    fontSize: 10,
+    fontWeight: '900',
+    letterSpacing: 0.9,
+    color: '#000',
+  },
+  flipCounterPill: {
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 99,
+    borderWidth: 2,
+    backgroundColor: 'rgba(255,255,255,0.85)',
+  },
+  flipCounterText: {
+    fontSize: 11,
+    fontWeight: '900',
+    color: '#000',
+  },
+  flipFaceCenter: {
+    flex: 1,
+    justifyContent: 'center',
+    paddingVertical: 14,
+  },
+  flipPaperBox: {
+    flex: 1,
+    borderRadius: 18,
+    borderWidth: 2.5,
+    padding: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 160,
+  },
+  flipQuestionText: {
+    fontSize: 21,
+    fontWeight: '900',
+    color: '#000',
+    textAlign: 'center',
+    lineHeight: 29,
+  },
+  flipAnswerText: { fontSize: 22, fontWeight: '900', color: '#000', textAlign: 'center', lineHeight: 30 },
+  flipWhyText: { fontSize: 13, fontWeight: '600', color: '#444', textAlign: 'center', lineHeight: 19, marginTop: 10 },
+  flipHintRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5 },
+  flipHintText: { fontSize: 11, fontWeight: '800', color: '#000', opacity: 0.7 },
+  flipActionsRow: { flexDirection: 'row', gap: 12 },
+  flipGradeBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 15,
+    borderRadius: 14,
+    borderWidth: 3,
+  },
+  flipGradeText: { fontSize: 15, fontWeight: '900', color: '#000' },
 
   // ── Empty deck ──
   emptyState: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 12 },

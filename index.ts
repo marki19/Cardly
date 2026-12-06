@@ -4,8 +4,10 @@ import './src/devtools/reactDevtools';
 
 import { Platform } from 'react-native';
 import { registerRootComponent } from 'expo';
+import { registerWidgetTaskHandler } from 'react-native-android-widget';
 
 import App from './App';
+import { widgetTaskHandler } from './src/widgets/widgetTaskHandler';
 
 // Web only: point the tab icon at a Cardly-branded PNG with a version query.
 // Browsers cache /favicon.ico per origin, so a stale icon from another project
@@ -29,3 +31,6 @@ if (Platform.OS === 'web' && typeof document !== 'undefined') {
 // It also ensures that whether you load the app in Expo Go or in a native build,
 // the environment is set up appropriately
 registerRootComponent(App);
+if (Platform.OS === 'android') {
+  registerWidgetTaskHandler(widgetTaskHandler);
+}

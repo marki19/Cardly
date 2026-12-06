@@ -22,7 +22,7 @@ Three vertical feature slices for Cardly:
 
 ### Phase 1: Classic Tap-to-Flip Flashcards (No Code Dependencies)
 
-- [ ] **Task 1: Add `'flip'` mode to `StudyQuestionMode` and `FlashcardSessionOverlay`**
+- [x] **Task 1: Add `'flip'` mode to `StudyQuestionMode` and `FlashcardSessionOverlay`**
   - **Description:** Add `'flip'` to `StudyQuestionMode` in `src/utils/flashcardSanitize.ts`, add a `Flip` option to the Study Session / Offline Deck mode selector in `src/screens/ReviewerScreen.tsx`, and implement a 3D/spring tap-to-flip card view in `src/components/FlashcardSessionOverlay.tsx` (front = question, tap card = flip to reveal `correct_answer` + `explanation`, bottom buttons = `Missed` / `Got it` feeding Retry Wrong).
   - **Acceptance criteria:**
     - [ ] Selecting `Flip` hides all multiple-choice options and typed input boxes
@@ -33,14 +33,14 @@ Three vertical feature slices for Cardly:
   - **Estimated scope:** M (3 files)
 
 ### Checkpoint: Phase 1
-- [ ] `npx expo lint` (0 errors) and `npx tsc --noEmit` (exit 0)
+- [x] `npx expo lint` (0 errors) and `npx tsc --noEmit` (exit 0)
 - [ ] Tap-to-Flip study session works end-to-end in portrait and landscape
 
 ---
 
 ### Phase 2: Detailed Notification Bar & Lockscreen Notifications
 
-- [ ] **Task 2: Configure Android `PUBLIC` lockscreen notification channels & foreground/tap handlers**
+- [x] **Task 2: Configure Android `PUBLIC` lockscreen notification channels & foreground/tap handlers**
   - **Description:** Create `src/utils/notifications.ts` to register Android channels (`messages`, `reminders`) with `Importance.HIGH` and `lockscreenVisibility: AndroidNotificationVisibility.PUBLIC`, and handle notification taps in `App.tsx` to deep-link directly into the matching `ChatScreen` (`conversationId`) or `HOME`.
   - **Acceptance criteria:**
     - [ ] `messages` and `reminders` channels appear in Android App Notification Settings with lockscreen content visible (`PUBLIC`)
@@ -49,7 +49,7 @@ Three vertical feature slices for Cardly:
   - **Files likely touched:** `src/utils/notifications.ts`, `App.tsx`
   - **Estimated scope:** S (2 files)
 
-- [ ] **Task 3: Detailed Message Push Notifications (Sender Name + Message Preview)**
+- [x] **Task 3: Detailed Message Push Notifications (Sender Name + Message Preview)**
   - **Description:** Create `supabase/functions/notify-message/index.ts` triggered on `public.messages` `INSERT` (via Supabase Database Webhook), looking up sender's `display_name`/`username` and recipient's Expo push token(s) in `public.push_tokens`, and sending `{ title: senderName, body: messagePreview, channelId: 'messages', data: { type: 'message', conversationId, senderId } }`. Also handle foreground/realtime fallback when app is open on another tab.
   - **Acceptance criteria:**
     - [ ] Lockscreen and notification bar display the sender's name as title and actual message text (or `"Sent a folder: <name>"`) as body
@@ -59,7 +59,7 @@ Three vertical feature slices for Cardly:
   - **Files likely touched:** `supabase/functions/notify-message/index.ts`, `App.tsx`
   - **Estimated scope:** M (2 files + Supabase webhook)
 
-- [ ] **Task 4: Daily Review & Streak-at-Risk Reminders**
+- [x] **Task 4: Daily Review & Streak-at-Risk Reminders**
   - **Description:** Add `syncStudyReminders({ streakCount, studiedToday, prefs })` in `src/utils/notifications.ts`, respecting `notificationPrefs.dailyReminders` from `SettingsContext`. Schedule a daily Review Reminder (e.g. 6:00 PM) and Streak-at-Risk Reminder (e.g. 8:30 PM when `streakCount > 0` and `!studiedToday`), and cancel today's reminder immediately when a study session completes.
   - **Acceptance criteria:**
     - [ ] If user has not reviewed today, Review Reminder and Streak Reminder fire on lockscreen/notification bar
@@ -72,13 +72,13 @@ Three vertical feature slices for Cardly:
 ### Checkpoint: Phase 2
 - [ ] Lockscreen displays sender name + message text when screen is off
 - [ ] Streak & review reminders cancel cleanly after completing a session
-- [ ] `npx expo lint` (0 errors) and `npx tsc --noEmit` (exit 0)
+- [x] `npx expo lint` (0 errors) and `npx tsc --noEmit` (exit 0)
 
 ---
 
 ### Phase 3: Android Home Screen Widgets (Credits & Tap-to-Flip Flashcards)
 
-- [ ] **Task 5: Install `react-native-android-widget` & shared widget state bridge**
+- [x] **Task 5: Install `react-native-android-widget` & shared widget state bridge**
   - **Description:** Install `react-native-android-widget`, add its Expo config plugin to `app.json` (registering `CreditsWidget` and `FlashcardWidget`), and create `src/widgets/widgetStorage.ts` to persist `{ creditsCents, dailyCapCents, isGuest }` and a flattened list of cached flashcards (`{ question, answer, deckTitle }`) into Android `SharedPreferences` whenever credits or flashcards update.
   - **Acceptance criteria:**
     - [ ] `npx expo prebuild --platform android` generates valid widget XML metadata and `AppWidgetProvider` entries
@@ -87,7 +87,7 @@ Three vertical feature slices for Cardly:
   - **Files likely touched:** `package.json`, `app.json`, `src/widgets/widgetStorage.ts`, `src/utils/credits.ts`, `src/screens/ReviewerScreen.tsx`
   - **Estimated scope:** M (5 files)
 
-- [ ] **Task 6: Build `CreditsWidget` (Available Credits Home Widget)**
+- [x] **Task 6: Build `CreditsWidget` (Available Credits Home Widget)**
   - **Description:** Create `src/widgets/CreditsWidget.tsx` in Cardly's neobrutalist style showing available credits (`$X.XX`), daily allowance / Guest vs Logged-in badge, and a tap action that opens Cardly directly to `TOKENS` (`AI Usage`).
   - **Acceptance criteria:**
     - [ ] Widget renders cleanly on Android launcher (2×1 / 3×1) with crisp contrast
@@ -97,7 +97,7 @@ Three vertical feature slices for Cardly:
   - **Files likely touched:** `src/widgets/CreditsWidget.tsx`, `src/widgets/widgetTaskHandler.ts`, `index.ts`
   - **Estimated scope:** S (3 files)
 
-- [ ] **Task 7: Build `FlashcardWidget` (Tap-to-Flip Cached Flashcard Widget)**
+- [x] **Task 7: Build `FlashcardWidget` (Tap-to-Flip Cached Flashcard Widget)**
   - **Description:** Create `src/widgets/FlashcardWidget.tsx` displaying 1 cached flashcard at a time with **zero multiple-choice options**: shows deck title + card index (`1/15`), **Question** on front, tapping the card flips to **Answer** (`correct_answer`), plus `Prev` / `Next` buttons handled in `widgetTaskHandler.ts` without even opening the app!
   - **Acceptance criteria:**
     - [ ] Displays only Question (front) and flips to Answer (back) on tap — no A/B/C/D options
@@ -108,8 +108,8 @@ Three vertical feature slices for Cardly:
   - **Estimated scope:** M (2 files)
 
 ### Checkpoint: Complete
-- [ ] `npx expo lint` (0 errors) and `npx tsc --noEmit` (exit 0)
-- [ ] `node tests/creditAndSync.test.mjs` passes
+- [x] `npx expo lint` (0 errors) and `npx tsc --noEmit` (exit 0)
+- [x] `node tests/creditAndSync.test.mjs` passes
 - [ ] Split `arm64-v8a` / `armeabi-v7a` APK builds cleanly with widgets & notifications working on device
 
 ---

@@ -22,6 +22,7 @@ import type { FlashcardMCQ, StudyQuestionMode } from '../utils/flashcardSanitize
 import { NeoAlert, NeoAlertButton } from '../components/NeoAlert';
 import { SkiaCanvasOverlay, DrawnPath, StickyNote } from '../components/drawing/SkiaCanvasOverlay';
 import { syncCloudWorkspaceFromLocal } from '../utils/cloudSync';
+import { syncWidgetFlashcardsFromCache } from '../widgets/widgetStorage';
 
 // ─── Drawing constants ────────────────────────────────────────────────
 const DRAW_COLORS = [
@@ -71,24 +72,28 @@ export const ReviewerScreen: React.FC<ReviewerScreenProps> = ({
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const isLandscape = windowWidth > windowHeight;
 
-  // ── Toolbar visibility ───────────────────────────────────────────────
+  // ── Toolbar & Session visibility ─────────────────────────────────────
   const [isToolbarsVisible, setIsToolbarsVisible] = useState(true);
   const [isDockOpen, setIsDockOpen] = useState(false);
+  const [isSessionActive, setIsSessionActive] = useState(false);
 
-  // Fullscreen in landscape automatically (hides phone status bar + nav bar)
+  // Fullscreen in landscape, when toolbars are hidden, or during an active flashcard session
   useEffect(() => {
-    const hideSystem = isLandscape || !isToolbarsVisible;
+    const hideSystem = isLandscape || !isToolbarsVisible || isSessionActive;
     StatusBar.setHidden(hideSystem, 'fade');
     if (Platform.OS === 'android') {
       void NavigationBar.setVisibilityAsync(hideSystem ? 'hidden' : 'visible').catch(() => { });
     }
+  }, [isLandscape, isToolbarsVisible, isSessionActive]);
+
+  useEffect(() => {
     return () => {
       StatusBar.setHidden(false, 'fade');
       if (Platform.OS === 'android') {
         void NavigationBar.setVisibilityAsync('visible').catch(() => { });
       }
     };
-  }, [isLandscape, isToolbarsVisible]);
+  }, []);
   const scrollYShared = useSharedValue(0);
   const scrollHandler = useAnimatedScrollHandler({
     onScroll: (event) => {
@@ -530,7 +535,7 @@ export const ReviewerScreen: React.FC<ReviewerScreenProps> = ({
           includeImages,
           editedText: chunkSlice,
           isPreSliced: hasExtractedText,
-          questionType,
+          questionType: questionType === 'flip' ? 'identification' : questionType,
           queueId: existingQueueId,
           userApiKey: activeByok?.key,
           byokProvider: activeByok?.provider,
@@ -638,6 +643,7 @@ export const ReviewerScreen: React.FC<ReviewerScreenProps> = ({
             await AsyncStorage.setItem(`flashcards_${fileHash}`, JSON.stringify(arr));
           }
           void syncCloudWorkspaceFromLocal();
+          void syncWidgetFlashcardsFromCache();
         }).catch(console.warn);
 
         setIsSessionActive(true);
@@ -658,6 +664,60 @@ export const ReviewerScreen: React.FC<ReviewerScreenProps> = ({
   const [fcSessionTimerMins, setFcSessionTimerMins] = useState('0');
   const [fcSkipEnabled, setFcSkipEnabled] = useState(true);
   const [questionType, setQuestionType] = useState<StudyQuestionMode>('mcq');
+
+  const loadAllOfflineFlashcards = async (): Promise<FlashcardMCQ[]> => {
+    const allKeys = await AsyncStorage.getAllKeys();
+    const nameHash = (activeFile?.name || '').replace(/[^a-zA-Z0-9]/g, '');
+    const matchingKeys = allKeys.filter((k) => {
+      if (!k.startsWith('flashcards_') || k.startsWith('flashcards_chunk_')) return false;
+      if (fileHash && k.startsWith(`flashcards_${fileHash}`)) return true;
+      if (nameHash && nameHash !== fileHash && k.includes(nameHash)) return true;
+      return false;
+    });
+
+    const preferredKey = `flashcards_${fileHash}_${questionType}`;
+    const orderedKeys = [
+      ...matchingKeys.filter((k) => k === preferredKey),
+      ...matchingKeys.filter((k) => k !== preferredKey),
+    ];
+
+    const combined: FlashcardMCQ[] = [];
+    const seenQ = new Set<string>();
+    for (const key of orderedKeys) {
+      const raw = await AsyncStorage.getItem(key);
+      if (!raw) continue;
+      try {
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) continue;
+        for (const item of parsed) {
+          const qKey = String(item?.question || '').trim().toLowerCase();
+          if (!qKey || seenQ.has(qKey)) continue;
+          seenQ.add(qKey);
+          combined.push(item);
+        }
+      } catch {
+        // Ignore malformed cache entry
+      }
+    }
+    return combined;
+  };
+
+  const openOfflineDeckModal = async () => {
+    try {
+      const cards = await loadAllOfflineFlashcards();
+      if (cards.length > 0) {
+        setSessionFlashcards(cards);
+        setIsCachedModalOpen(true);
+        return;
+      }
+      setNeoAlertState({
+        title: 'Offline Flashcards',
+        message: 'No offline flashcards found! Please generate some using AI first.',
+      });
+    } catch {
+      setNeoAlertState({ title: 'Error', message: 'Failed to load offline flashcards.' });
+    }
+  };
   const [pomoReviewMins, setPomoReviewMins] = useState('20');
   const [pomoRestMins, setPomoRestMins] = useState('5');
   const [chunkIndex, setChunkIndex] = useState(0);
@@ -681,8 +741,6 @@ export const ReviewerScreen: React.FC<ReviewerScreenProps> = ({
 
   // ── Active Flashcard Session ──
   const [sessionFlashcards, setSessionFlashcards] = useState<FlashcardMCQ[]>([]);
-  const [isSessionActive, setIsSessionActive] = useState(false);
-
   // ── Custom Neo Alert ──
   const [neoAlertState, setNeoAlertState] = useState<{ title: string; message: string; buttons?: NeoAlertButton[] } | null>(null);
 
@@ -691,7 +749,7 @@ export const ReviewerScreen: React.FC<ReviewerScreenProps> = ({
   // ─────────────────────────────────────────────────────────────────────
   return (
     <View style={[styles.container, { backgroundColor: theme.primary }]}>
-      <StatusBar hidden={isLandscape || !isToolbarsVisible} />
+      <StatusBar hidden={isLandscape || !isToolbarsVisible || isSessionActive} />
 
       {/* ── TOP BAR ───────────────────────────────────────────────── */}
       {isToolbarsVisible && (
@@ -1037,32 +1095,7 @@ export const ReviewerScreen: React.FC<ReviewerScreenProps> = ({
           </Pressable>
 
           <Pressable
-            onPress={async () => {
-              try {
-                const candidateKeys = [
-                  `flashcards_${fileHash}_${questionType}`,
-                  `flashcards_${fileHash}`,
-                  `flashcards_${fileHash}_mcq`,
-                  `flashcards_${fileHash}_identification`,
-                  `flashcards_${fileHash}_fill_blank`,
-                  `flashcards_${fileHash}_mixed`,
-                ];
-                for (const key of candidateKeys) {
-                  const existing = await AsyncStorage.getItem(key);
-                  if (existing) {
-                    const parsed = JSON.parse(existing);
-                    if (Array.isArray(parsed) && parsed.length > 0) {
-                      setSessionFlashcards(parsed);
-                      setIsCachedModalOpen(true);
-                      return;
-                    }
-                  }
-                }
-                setNeoAlertState({ title: 'Offline Flashcards', message: 'No offline flashcards found! Please generate some using AI first.' });
-              } catch {
-                setNeoAlertState({ title: 'Error', message: 'Failed to load offline flashcards.' });
-              }
-            }}
+            onPress={() => void openOfflineDeckModal()}
             accessibilityLabel="Offline Decks"
             style={({ pressed }) => [{ width: 42, height: 42, borderRadius: 12, borderWidth: 2.5, borderBottomWidth: 4, borderRightWidth: 4, borderColor: theme.border, backgroundColor: '#4ECDC4', alignItems: 'center', justifyContent: 'center' }, pressed && styles.pressed]}
           >
@@ -1101,32 +1134,7 @@ export const ReviewerScreen: React.FC<ReviewerScreenProps> = ({
               <View style={[styles.actionBtnShadow, { backgroundColor: theme.border, borderRadius: 12, top: 3, left: 3, right: -3, bottom: -3 }]} />
               <Pressable
                 style={({ pressed }) => [styles.actionBtn, { height: 46, flexDirection: 'row', backgroundColor: '#4ECDC4', borderColor: theme.border, borderRadius: 12, gap: 6 }, pressed && styles.pressed]}
-                onPress={async () => {
-                  try {
-                    const candidateKeys = [
-                      `flashcards_${fileHash}_${questionType}`,
-                      `flashcards_${fileHash}`,
-                      `flashcards_${fileHash}_mcq`,
-                      `flashcards_${fileHash}_identification`,
-                      `flashcards_${fileHash}_fill_blank`,
-                      `flashcards_${fileHash}_mixed`,
-                    ];
-                    for (const key of candidateKeys) {
-                      const existing = await AsyncStorage.getItem(key);
-                      if (existing) {
-                        const parsed = JSON.parse(existing);
-                        if (Array.isArray(parsed) && parsed.length > 0) {
-                          setSessionFlashcards(parsed);
-                          setIsCachedModalOpen(true);
-                          return;
-                        }
-                      }
-                    }
-                    setNeoAlertState({ title: 'Offline Flashcards', message: 'No offline flashcards found! Please generate some using AI first.' });
-                  } catch {
-                    setNeoAlertState({ title: 'Error', message: 'Failed to load offline flashcards.' });
-                  }
-                }}
+                onPress={() => void openOfflineDeckModal()}
               >
                 <Feather name="layers" size={18} color={theme.text} />
                 <Text style={{ fontWeight: '900', fontSize: 13, color: theme.text }}>Decks</Text>
@@ -1244,8 +1252,9 @@ export const ReviewerScreen: React.FC<ReviewerScreenProps> = ({
                   {/* Card Style Selector for Offline Deck */}
                   <View style={[styles.settingRow, { borderColor: theme.border, padding: 10, marginBottom: 8, flexDirection: 'column', alignItems: 'stretch' }]}>
                     <Text style={{ fontSize: 12, fontWeight: '900', color: theme.text, marginBottom: 6 }}>Card Style</Text>
-                    <View style={{ flexDirection: 'row', gap: 6, flexWrap: isLandscape ? 'wrap' : 'nowrap' }}>
+                    <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
                       {([
+                        { id: 'flip', label: 'Flip' },
                         { id: 'mcq', label: 'MCQ' },
                         { id: 'identification', label: 'Identify' },
                         { id: 'fill_blank', label: 'Fill Blank' },
@@ -1258,28 +1267,8 @@ export const ReviewerScreen: React.FC<ReviewerScreenProps> = ({
                             onPress={async () => {
                               setQuestionType(mode.id);
                               try {
-                                if (mode.id === 'mixed') {
-                                  const allKeys = [
-                                    `flashcards_${fileHash}_mixed`,
-                                    `flashcards_${fileHash}_mcq`,
-                                    `flashcards_${fileHash}_identification`,
-                                    `flashcards_${fileHash}_fill_blank`,
-                                    `flashcards_${fileHash}`,
-                                  ];
-                                  const combined: FlashcardMCQ[] = [];
-                                  const seenQ = new Set<string>();
-                                  for (const k of allKeys) {
-                                    const raw = await AsyncStorage.getItem(k);
-                                    if (!raw) continue;
-                                    const arr = JSON.parse(raw);
-                                    if (!Array.isArray(arr)) continue;
-                                    for (const item of arr) {
-                                      const qKey = String(item?.question || '').trim().toLowerCase();
-                                      if (!qKey || seenQ.has(qKey)) continue;
-                                      seenQ.add(qKey);
-                                      combined.push(item);
-                                    }
-                                  }
+                                if (mode.id === 'mixed' || mode.id === 'flip') {
+                                  const combined = await loadAllOfflineFlashcards();
                                   if (combined.length > 0) {
                                     setSessionFlashcards(combined);
                                   }
@@ -1290,7 +1279,12 @@ export const ReviewerScreen: React.FC<ReviewerScreenProps> = ({
                                   const parsed = JSON.parse(styleRaw);
                                   if (Array.isArray(parsed) && parsed.length > 0) {
                                     setSessionFlashcards(parsed);
+                                    return;
                                   }
+                                }
+                                const fallback = await loadAllOfflineFlashcards();
+                                if (fallback.length > 0) {
+                                  setSessionFlashcards(fallback);
                                 }
                               } catch {
                                 // Keep current cached deck and play in selected studyMode
@@ -1461,8 +1455,9 @@ export const ReviewerScreen: React.FC<ReviewerScreenProps> = ({
                   {/* Card Style Selector */}
                   <View style={[styles.settingRow, { borderColor: theme.border, padding: 10, marginBottom: 8, flexDirection: 'column', alignItems: 'stretch' }]}>
                     <Text style={{ fontSize: 12, fontWeight: '900', color: theme.text, marginBottom: 6 }}>Card Style</Text>
-                    <View style={{ flexDirection: 'row', gap: 6, flexWrap: isLandscape ? 'wrap' : 'nowrap' }}>
+                    <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
                       {([
+                        { id: 'flip', label: 'Flip' },
                         { id: 'mcq', label: 'MCQ' },
                         { id: 'identification', label: 'Identify' },
                         { id: 'fill_blank', label: 'Fill Blank' },

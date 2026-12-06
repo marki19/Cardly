@@ -7,6 +7,7 @@ import { supabase } from '../lib/supabase';
 import { ThemePalette, useSettings } from '../context/SettingsContext';
 import { useLayout } from '../hooks/useLayout';
 import { formatDollars } from '../utils/credits';
+import { saveWidgetCredits } from '../widgets/widgetStorage';
 
 interface TokensScreenProps {
   theme: ThemePalette;
@@ -152,6 +153,11 @@ export const TokensScreen: React.FC<TokensScreenProps> = ({
 
       cachedTotalTokens = currentCredits;
       cachedDailyUsage = usageList;
+      void saveWidgetCredits({
+        creditsCents: currentCredits,
+        dailyCapCents: session.user.is_anonymous ? 100 : 1000,
+        isGuest: Boolean(session.user.is_anonymous),
+      });
       AsyncStorage.setItem(
         TOKENS_CACHE_KEY,
         JSON.stringify({ totalTokens: currentCredits, dailyUsage: usageList })
