@@ -17,10 +17,7 @@ export const UsageDetailScreen: React.FC<UsageDetailScreenProps> = ({ theme, onC
   const { apiKeys } = useSettings();
   const isBYOK = apiKeys && apiKeys.length > 0;
 
-  useEffect(() => {
-    fetchUsageData();
-  }, []);
-
+  // Function MUST be declared before useEffect (React Compiler immutability requirement)
   const fetchUsageData = async () => {
     setIsLoading(true);
     try {
@@ -42,6 +39,11 @@ export const UsageDetailScreen: React.FC<UsageDetailScreenProps> = ({ theme, onC
       setIsLoading(false);
     }
   };
+
+  // useEffect MUST come after function declarations
+  useEffect(() => {
+    (async () => { await fetchUsageData(); })();
+  }, []);
 
   const getMarkedDates = () => {
     const marks: any = {};

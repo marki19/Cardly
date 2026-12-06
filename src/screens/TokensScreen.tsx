@@ -3,6 +3,7 @@ import { View, Text, StyleSheet, Pressable, ScrollView, Dimensions, useWindowDim
 import { Feather } from '@expo/vector-icons';
 import Svg, { Circle, G, Text as SvgText } from 'react-native-svg';
 import { LinearGradient } from 'expo-linear-gradient';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { supabase } from '../lib/supabase';
 import { ThemePalette, useSettings } from '../context/SettingsContext';
 
@@ -25,14 +26,18 @@ interface DailyUsage {
   credits_used: number;
 }
 
+// Module-level persistent cache across screen navigations
+let cachedTotalTokens: number | null = null;
+let cachedDailyUsage: DailyUsage[] = [];
+const TOKENS_CACHE_KEY = 'cardly_tokens_balance_cache';
+
 export const TokensScreen: React.FC<TokensScreenProps> = ({ theme, streakData, onClose, onViewUsage, onViewStreak }) => {
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const isLandscape = windowWidth > windowHeight;
   const isDesktop = windowWidth > 768 || isLandscape;
 
-  const [totalTokens, setTotalTokens] = useState<number | null>(null);
-  const [dailyUsage, setDailyUsage] = useState<DailyUsage[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const [totalTokens, setTotalTokens] = useState<number | null>(cachedTotalTokens);
+  const [dailyUsage, setDailyUsage] = useState<DailyUsage[]>(cachedDailyUsage);
   
   const { apiKeys } = useSettings();
   const isBYOK = apiKeys && apiKeys.length > 0;
@@ -56,90 +61,6 @@ export const TokensScreen: React.FC<TokensScreenProps> = ({ theme, streakData, o
     return week;
   };
   const weekDays = getCurrentWeek();
-
-  useEffect(() => {
-    fetchTokenData();
-
-    // Subscribe to profile credits changes
-    const creditsSub = supabase
-      .channel('profile_credits_changes')
-      .on(
-        'postgres_changes',
-        { event: 'UPDATE', schema: 'public', table: 'profiles' },
-        (payload) => {
-          if (payload.new && (payload.new as any).credits !== undefined) {
-            setTotalTokens((payload.new as any).credits);
-          }
-        }
-      )
-      .subscribe();
-
-    // Also subscribe to admin_credits overrides
-    const adminCreditsSub = supabase
-      .channel('admin_credits_changes')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'admin_credits' },
-        () => {
-          fetchTokenData(); // Re-fetch to pick up admin override
-        }
-      )
-      .subscribe();
-
-    // Subscribe to daily_credit_usage changes
-    const usageSub = supabase
-      .channel('daily_usage_changes')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'daily_credit_usage' },
-        (payload) => {
-          fetchTokenData(); // Re-fetch the 5 days list to keep it simple and accurate
-        }
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(creditsSub);
-      supabase.removeChannel(adminCreditsSub);
-      supabase.removeChannel(usageSub);
-    };
-  }, []);
-
-  const fetchTokenData = async () => {
-    setIsLoading(true);
-    try {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session) return;
-      const user_id = session.user.id;
-
-      // 1. Get total credits — check admin_credits override first, fall back to profiles.credits
-      const { data: adminCreditData } = await supabase.from('admin_credits').select('credits').eq('user_id', user_id).single();
-      if (adminCreditData) {
-        setTotalTokens(adminCreditData.credits);
-      } else {
-        // Fall back to profile credits
-        const { data: profileData } = await supabase.from('profiles').select('credits').eq('id', user_id).single();
-        setTotalTokens(profileData?.credits ?? 0);
-      }
-
-      // 2. Get last 5 days of usage
-      const { data: usageData } = await supabase
-        .from('daily_credit_usage')
-        .select('date, credits_used')
-        .eq('user_id', user_id)
-        .order('date', { ascending: false })
-        .limit(5);
-
-      if (usageData) {
-        // Reverse to show chronological order (oldest to newest left to right)
-        setDailyUsage(usageData.reverse());
-      }
-    } catch (error) {
-      console.error(error);
-    } finally {
-      setIsLoading(false);
-    }
-  };
 
   // Neo-Brutalist Circular Pie Chart (Token Usage)
   const renderUsageChart = (usedTokens: number) => {
@@ -170,7 +91,6 @@ export const TokensScreen: React.FC<TokensScreenProps> = ({ theme, streakData, o
               />
             </G>
           </Svg>
-          {/* Perfectly Centered Text Using React Native View */}
           <View style={{ position: 'absolute', justifyContent: 'center', alignItems: 'center' }}>
             <Text style={{ fontSize: 14, fontWeight: '900', color: '#000' }}>
               {usedPercent}%
@@ -183,6 +103,120 @@ export const TokensScreen: React.FC<TokensScreenProps> = ({ theme, streakData, o
       </View>
     );
   };
+
+  // Fetch token data - MUST be declared BEFORE useEffect that uses it
+  const fetchTokenData = async () => {
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) return;
+      const user_id = session.user.id;
+
+      let currentCredits = 0;
+      // 1. Get total credits — check admin_credits override first, fall back to profiles.credits
+      const { data: adminCreditData } = await supabase.from('admin_credits').select('credits').eq('user_id', user_id).single();
+      if (adminCreditData) {
+        currentCredits = adminCreditData.credits;
+        setTotalTokens(adminCreditData.credits);
+      } else {
+        // Fall back to profile credits
+        const { data: profileData } = await supabase.from('profiles').select('credits').eq('id', user_id).single();
+        currentCredits = profileData?.credits ?? 0;
+        setTotalTokens(currentCredits);
+      }
+
+      // 2. Get last 5 days of usage
+      const { data: usageData } = await supabase
+        .from('daily_credit_usage')
+        .select('date, credits_used')
+        .eq('user_id', user_id)
+        .order('date', { ascending: false })
+        .limit(5);
+
+      let usageList: DailyUsage[] = [];
+      if (usageData) {
+        usageList = usageData.reverse();
+        setDailyUsage(usageList);
+      }
+
+      cachedTotalTokens = currentCredits;
+      cachedDailyUsage = usageList;
+      AsyncStorage.setItem(TOKENS_CACHE_KEY, JSON.stringify({ totalTokens: currentCredits, dailyUsage: usageList })).catch(() => {});
+    } catch (error) {
+      console.error(error);
+    }
+  };
+
+  // useEffect MUST come after function declarations for React Compiler immutability rules
+  useEffect(() => {
+    // 1. Immediately hydrate from AsyncStorage if memory cache was empty
+    if (cachedTotalTokens === null) {
+      AsyncStorage.getItem(TOKENS_CACHE_KEY).then(data => {
+        if (data) {
+          try {
+            const parsed = JSON.parse(data);
+            if (parsed.totalTokens !== undefined && parsed.totalTokens !== null) {
+              cachedTotalTokens = parsed.totalTokens;
+              setTotalTokens(parsed.totalTokens);
+            }
+            if (parsed.dailyUsage && Array.isArray(parsed.dailyUsage)) {
+              cachedDailyUsage = parsed.dailyUsage;
+              setDailyUsage(parsed.dailyUsage);
+            }
+          } catch {}
+        }
+      });
+    }
+
+    // 2. Fetch fresh updates silently in the background using async IIFE
+    (async () => { await fetchTokenData(); })();
+
+    // Subscribe to profile credits changes
+    const creditsSub = supabase
+      .channel('profile_credits_changes')
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'profiles' },
+        (payload) => {
+          if (payload.new && (payload.new as any).credits !== undefined) {
+            const newCredits = (payload.new as any).credits;
+            cachedTotalTokens = newCredits;
+            setTotalTokens(newCredits);
+            AsyncStorage.setItem(TOKENS_CACHE_KEY, JSON.stringify({ totalTokens: newCredits, dailyUsage: cachedDailyUsage })).catch(() => {});
+          }
+        }
+      )
+      .subscribe();
+
+    // Also subscribe to admin_credits overrides
+    const adminCreditsSub = supabase
+      .channel('admin_credits_changes')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'admin_credits' },
+        () => {
+          (async () => { await fetchTokenData(); })();
+        }
+      )
+      .subscribe();
+
+    // Subscribe to daily_credit_usage changes
+    const usageSub = supabase
+      .channel('daily_usage_changes')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'daily_credit_usage' },
+        () => {
+          (async () => { await fetchTokenData(); })();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(creditsSub);
+      supabase.removeChannel(adminCreditsSub);
+      supabase.removeChannel(usageSub);
+    };
+  }, []);
 
   return (
     <View style={[styles.container, { backgroundColor: PASTEL_GREEN }]}>
@@ -198,62 +232,7 @@ export const TokensScreen: React.FC<TokensScreenProps> = ({ theme, streakData, o
           </View>
         </View>
 
-        {isLoading ? (
-          <View style={{ gap: 20 }}>
-            {/* Hero Skeleton */}
-            <View style={{ position: 'relative' }}>
-              <View style={[styles.heroCard, { backgroundColor: '#000', position: 'absolute', top: 6, left: 6, right: -6, bottom: -6 }]} />
-              <Animated.View style={[styles.heroCard, { backgroundColor: '#F5F0E8', height: 250, overflow: 'hidden' }]}>
-                <View style={{ padding: 20, gap: 12 }}>
-                  <View style={{ width: 120, height: 14, backgroundColor: '#E8E0D0', borderRadius: 8, borderWidth: 2, borderColor: '#000' }} />
-                  <View style={{ width: 180, height: 36, backgroundColor: '#FFE9A6', borderRadius: 10, borderWidth: 3, borderColor: '#000' }} />
-                  <View style={{ width: '60%', height: 12, backgroundColor: '#E8E0D0', borderRadius: 8, borderWidth: 2, borderColor: '#000', marginTop: 8 }} />
-                </View>
-                <View style={{ alignItems: 'center', marginTop: 10 }}>
-                  <View style={{ width: 130, height: 130, borderRadius: 65, backgroundColor: '#FFE9A6', borderWidth: 4, borderColor: '#000' }} />
-                </View>
-              </Animated.View>
-            </View>
-
-            {/* Status Bar Skeleton */}
-            <View style={{ position: 'relative' }}>
-              <View style={[styles.statCard, { backgroundColor: '#000', position: 'absolute', top: 5, left: 5, right: -5, bottom: -5 }]} />
-              <View style={[styles.statCard, { backgroundColor: '#F5F0E8', height: 70, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, gap: 12 }]}>
-                <View style={{ width: 32, height: 32, borderRadius: 16, backgroundColor: '#C1FF9B', borderWidth: 2, borderColor: '#000' }} />
-                <View style={{ flex: 1, gap: 6 }}>
-                  <View style={{ width: '70%', height: 14, backgroundColor: '#E8E0D0', borderRadius: 6, borderWidth: 2, borderColor: '#000' }} />
-                  <View style={{ width: '40%', height: 10, backgroundColor: '#E8E0D0', borderRadius: 6, borderWidth: 2, borderColor: '#000' }} />
-                </View>
-              </View>
-            </View>
-
-            {/* Grid Skeleton */}
-            <View style={styles.statsGrid}>
-              <View style={{ flex: 1, position: 'relative' }}>
-                <View style={[styles.statCard, { backgroundColor: '#000', position: 'absolute', top: 5, left: 5, right: -5, bottom: -5 }]} />
-                <View style={[styles.statCard, { backgroundColor: '#FFD166', height: 160, padding: 16, justifyContent: 'space-between' }]}>
-                  <View style={{ width: 28, height: 28, borderRadius: 6, backgroundColor: '#FFF', borderWidth: 2, borderColor: '#000' }} />
-                  <View style={{ gap: 6 }}>
-                    <View style={{ width: '50%', height: 28, backgroundColor: '#FFF', borderRadius: 8, borderWidth: 2, borderColor: '#000' }} />
-                    <View style={{ width: '70%', height: 10, backgroundColor: '#FFF', borderRadius: 6, borderWidth: 2, borderColor: '#000' }} />
-                  </View>
-                </View>
-              </View>
-              <View style={{ flex: 1.2, position: 'relative' }}>
-                <View style={[styles.statCard, { backgroundColor: '#000', position: 'absolute', top: 5, left: 5, right: -5, bottom: -5 }]} />
-                <View style={[styles.statCard, { backgroundColor: '#B19BFF', height: 160, padding: 16, justifyContent: 'space-between' }]}>
-                  <View style={{ width: 28, height: 28, borderRadius: 6, backgroundColor: '#FFF', borderWidth: 2, borderColor: '#000' }} />
-                  <View style={{ gap: 6 }}>
-                    <View style={{ width: '40%', height: 28, backgroundColor: '#FFF', borderRadius: 8, borderWidth: 2, borderColor: '#000' }} />
-                    <View style={{ width: '80%', height: 10, backgroundColor: '#FFF', borderRadius: 6, borderWidth: 2, borderColor: '#000' }} />
-                  </View>
-                </View>
-              </View>
-            </View>
-          </View>
-        ) : (
-          <>
-            <View style={styles.heroCard}>
+        <View style={styles.heroCard}>
               <View style={{ marginBottom: 10 }}>
                 <Text style={styles.heroSubtitle}>{isBYOK ? 'BYOK Active' : 'Available Balance'}</Text>
                 {!isBYOK && (
@@ -329,26 +308,8 @@ export const TokensScreen: React.FC<TokensScreenProps> = ({ theme, streakData, o
                     );
                   })}
                 </View>
-
-                {/* Fire Bar */}
-                <View style={{ height: 12, backgroundColor: '#FFF', borderRadius: 6, overflow: 'hidden', borderWidth: 2, borderColor: '#000' }}>
-                  <LinearGradient
-                    colors={['#FFB347', '#FF7B00', '#FF4500']}
-                    start={{ x: 0, y: 0 }}
-                    end={{ x: 1, y: 0 }}
-                    style={{ 
-                      width: `${Math.min(((streakData?.dailyMinutes || 0) / 60) * 100, 100)}%`, 
-                      height: '100%', 
-                    }} 
-                  />
-                </View>
-                <Text style={{ fontSize: 10, fontWeight: '900', marginTop: 5, color: '#000', textAlign: 'right' }}>
-                  {streakData?.dailyMinutes || 0} / 60 MINS
-                </Text>
               </Pressable>
             </View>
-          </>
-        )}
       </View>
     </View>
   );
@@ -477,7 +438,6 @@ const styles = StyleSheet.create({
     width: '100%',
     borderTopWidth: 3,
     borderColor: BORDER_COLOR,
-    // The background color is applied inline
   },
   barLabel: {
     marginTop: 12,

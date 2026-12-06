@@ -6,6 +6,7 @@ import {
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { supabase } from '../lib/supabase';
+import { functionErrorMessage } from '../lib/edgeFunctions';
 import { ThemePalette } from '../context/SettingsContext';
 
 interface User {
@@ -38,7 +39,7 @@ export function AdminUsersScreen({ theme, onBack }: AdminUsersScreenProps) {
       const { data, error } = await supabase.functions.invoke('admin-action', {
         body: { action: 'get_users', payload: {} },
       });
-      if (error) throw error;
+      if (error) throw new Error(await functionErrorMessage(error, 'Failed to load users.'));
       if (data?.error) throw new Error(data.error);
       setUsers(data.users || []);
     } catch (e: any) {
@@ -49,7 +50,9 @@ export function AdminUsersScreen({ theme, onBack }: AdminUsersScreenProps) {
     }
   }, []);
 
-  useEffect(() => { fetchUsers(); }, [fetchUsers]);
+  useEffect(() => {
+    void (async () => { await fetchUsers(); })();
+  }, [fetchUsers]);
 
   const onRefresh = () => { setRefreshing(true); fetchUsers(); };
 
@@ -60,9 +63,11 @@ export function AdminUsersScreen({ theme, onBack }: AdminUsersScreenProps) {
       return;
     }
     try {
-      await supabase.functions.invoke('admin-action', {
+      const { data, error } = await supabase.functions.invoke('admin-action', {
         body: { action: 'set_credits', payload: { userId, credits: amount } },
       });
+      if (error) throw new Error(await functionErrorMessage(error, 'Failed to update credits.'));
+      if (data?.error) throw new Error(data.error);
       setEditingCredits(null);
       setCreditInput('');
       fetchUsers();
@@ -82,9 +87,11 @@ export function AdminUsersScreen({ theme, onBack }: AdminUsersScreenProps) {
           text: 'Confirm',
           onPress: async () => {
             try {
-              await supabase.functions.invoke('admin-action', {
+              const { data, error } = await supabase.functions.invoke('admin-action', {
                 body: { action: 'set_role', payload: { userId, role: newRole } },
               });
+              if (error) throw new Error(await functionErrorMessage(error, 'Failed to update role.'));
+              if (data?.error) throw new Error(data.error);
               fetchUsers();
             } catch (e: any) {
               Alert.alert('Error', e.message);

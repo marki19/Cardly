@@ -12,10 +12,11 @@
   </p>
 
   <p>
+    <a href="#why-cardly">Why Cardly</a> •
     <a href="#features">Features</a> •
+    <a href="#landing-page">Landing Page</a> •
     <a href="#tech-stack">Tech Stack</a> •
-    <a href="#getting-started">Getting Started</a> •
-    <a href="#contributing">Contributing</a>
+    <a href="#getting-started">Getting Started</a>
   </p>
 
   <!-- Badges -->
@@ -67,6 +68,24 @@
 
 <br/>
 
+## Why Cardly
+
+> **Cardly turns the stack of PDFs you've been avoiding into flashcards you actually flip through — and a streak you don't want to break.**
+
+- **From handout to memory in four taps.** Create a collection, import the document, hit Generate, review. No prompt engineering, no pasting paragraphs into a chatbot.
+- **It reads the messy pages first.** A vision OCR pass handles scanned slides and bad scans before the flashcard engine ever sees them.
+- **It doesn't care if the AI goes down.** The generator walks a provider list — Gemini, Groq, Mistral, NVIDIA, OpenRouter — until one answers, and reports which one did.
+- **It keeps working offline.** Generated decks are hashed per file and cached on device, so a flight with no signal is still a study session.
+- **It's loud on purpose.** Chunky borders, hard shadows, six themes. A study tool does not have to look like a spreadsheet.
+- **Nothing is locked in.** Plug in your own OpenAI / Anthropic / Gemini key and generate on your own bill instead.
+
+<p>
+  <strong>Share copy:</strong>
+  <em>“Cardly — AI flashcards with a punch. Drop in a PDF, get a deck, keep the streak.”</em>
+</p>
+
+<br/>
+
 ## 🛠️ Tech Stack
 
 Cardly is built with a modern, scalable, and highly responsive technology stack.
@@ -76,6 +95,46 @@ Cardly is built with a modern, scalable, and highly responsive technology stack.
 - **Styling:** Custom Neo-Brutalist CSS Engine
 - **State Management:** React Hooks & Context API
 - **AI Processing:** Deno-based Supabase Edge Functions
+- **Landing Page:** Plain HTML / CSS / JS + [Three.js](https://threejs.org/), hosted on [Vercel](https://vercel.com/)
+
+---
+
+## Landing Page
+
+The repo ships with a standalone marketing site in [`website/`](./website). Same Neo-Brutalist identity, built as plain HTML/CSS/JS so it has **no build step** and deploys to Vercel as static files.
+
+<div align="center">
+  <img src="./assets/splash.jpg" width="120" alt="Cardly icon" />
+  <p><em>…plus a floating <strong>3D deck of flashcards</strong> rendered with three.js.</em></p>
+</div>
+
+| Section | What it does |
+| :--- | :--- |
+| **Hero** | Interactive three.js deck — extruded rounded cards with chunky black outlines and hard offset shadows, drawn from the app's own `FOLDER_COLORS` |
+| **Inside the app** | A CSS mock of the real Home screen: collection grid, folder tabs, search bar |
+| **Features** | The app's feature set, expanded with the reviewer toolbar, offline decks and Pomodoro |
+| **Reviewer** | A working flip card (click or press <kbd>Enter</kbd>, arrow keys to change cards) plus the read-mode toolbar |
+| **Themes** | Click any of the six palettes and the whole page recolors — it writes the same CSS custom properties the app's themes use |
+| **Stack** | What it's built with, including Three.js and Vercel |
+
+**Responsive & accessible by default:** fluid `clamp()` type, a nav that collapses into a menu on phones, `prefers-reduced-motion` support, a skip link, visible focus rings, a real `<button>` flip card, and a WebGL fallback that degrades to a plain hero.
+
+### Deploy it
+
+1. Push this repo to GitHub.
+2. In Vercel, **Add New → Project** and import the repo.
+3. Set **Root Directory** to `website`.
+4. Framework Preset: **Other** — no build command, no output override.
+5. **Deploy.**
+
+Or from the CLI:
+
+```bash
+cd website
+npx vercel deploy --prod
+```
+
+Full notes — including how to run it locally — live in [`website/README.md`](./website/README.md).
 
 ---
 
@@ -136,10 +195,24 @@ Use the Expo Go app on your phone, or run it on an iOS/Android simulator.
 
 </details>
 
+<details>
+<summary><strong>5. Optional: run the landing page</strong></summary>
+<br>
+
+```bash
+# Zero build step — just serve the folder
+npx serve website
+```
+
+See [`website/README.md`](./website/README.md) for the Vercel deployment steps.
+
+</details>
+
 ---
 
 <div align="center">
   <img src="https://capsule-render.vercel.app/api?type=waving&color=FF6B8B&height=150&section=footer&text=Start%20Learning&fontSize=50&fontColor=FFF" width="100%" alt="Footer Banner" />
   <br/>
   <p>Built with ❤️ by <a href="https://github.com/marki19">marki19</a></p>
+  <p><a href="./website">Landing page source</a> • <a href="#why-cardly">Why Cardly</a> • <a href="#top">Back to top</a></p>
 </div>

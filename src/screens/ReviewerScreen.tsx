@@ -1,31 +1,27 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
-  StyleSheet, Text, View, Pressable, Platform, StatusBar,
-  Modal, Switch, PanResponder, GestureResponderEvent, TextInput,
-  TouchableOpacity, Alert, Dimensions, KeyboardAvoidingView, ScrollView
+  ActivityIndicator, StyleSheet, Text, View, Pressable, Platform, StatusBar,
+  Modal, Switch, TextInput,
+  useWindowDimensions, KeyboardAvoidingView, ScrollView, Linking
 } from 'react-native';
-import Svg, { Path } from 'react-native-svg';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import Animated, { useAnimatedStyle, withTiming, useSharedValue } from 'react-native-reanimated';
+import Animated, { useAnimatedScrollHandler, useAnimatedStyle, withTiming, useSharedValue } from 'react-native-reanimated';
 import * as Speech from 'expo-speech';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ThemePalette, useSettings } from '../context/SettingsContext';
+import { estimateGenerationCostCents, formatDollars } from '../utils/credits';
 import * as NavigationBar from 'expo-navigation-bar';
 import { supabase } from '../lib/supabase';
 import * as FileSystem from 'expo-file-system/legacy';
-import * as ImagePicker from 'expo-image-picker';
-import * as Clipboard from 'expo-clipboard';
-import { RichEditor, RichToolbar, actions } from 'react-native-pell-rich-editor';
+import { RichEditor, actions } from 'react-native-pell-rich-editor';
+import * as Crypto from 'expo-crypto';
 import { WebView } from 'react-native-webview';
-import { FlashcardSessionOverlay, FlashcardMCQ } from '../components/FlashcardSessionOverlay';
+import { FlashcardSessionOverlay } from '../components/FlashcardSessionOverlay';
+import type { FlashcardMCQ, StudyQuestionMode } from '../utils/flashcardSanitize';
 import { NeoAlert, NeoAlertButton } from '../components/NeoAlert';
-
-const { width: SW, height: SH } = Dimensions.get('window');
-
-// ─── Types ────────────────────────────────────────────────────────────
-interface DrawnPath { d: string; color: string; size: number; opacity: number; }
-interface StickyNote { id: string; x: number; y: number; text: string; }
+import { SkiaCanvasOverlay, DrawnPath, StickyNote } from '../components/drawing/SkiaCanvasOverlay';
+import { syncCloudWorkspaceFromLocal } from '../utils/cloudSync';
 
 // ─── Drawing constants ────────────────────────────────────────────────
 const DRAW_COLORS = [
@@ -38,12 +34,12 @@ const STROKE_SIZES = [
   { label: 'L', value: 12 },
 ];
 const EDIT_ACTIONS = [
-  { action: actions.setBold,        icon: 'bold' },
-  { action: actions.setItalic,      icon: 'italic' },
-  { action: actions.setUnderline,   icon: 'underline' },
+  { action: actions.setBold, icon: 'bold' },
+  { action: actions.setItalic, icon: 'italic' },
+  { action: actions.setUnderline, icon: 'underline' },
   { action: actions.setStrikethrough, icon: 'minus' },
-  { action: actions.heading1,       icon: 'type' },
-  { action: actions.heading2,       icon: 'hash' },
+  { action: actions.heading1, icon: 'type' },
+  { action: actions.heading2, icon: 'hash' },
 ];
 
 // ─── Props ────────────────────────────────────────────────────────────
@@ -55,22 +51,50 @@ interface ReviewerScreenProps {
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────
-const hexToRgba = (hex: string, alpha: number) => {
-  const h = hex.replace('#', '');
-  const r = parseInt(h.slice(0, 2), 16);
-  const g = parseInt(h.slice(2, 4), 16);
-  const b = parseInt(h.slice(4, 6), 16);
-  return `rgba(${r},${g},${b},${alpha})`;
-};
+const htmlToReadableText = (html: string) =>
+  html
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|h[1-6]|li)>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 
 // ─────────────────────────────────────────────────────────────────────
 export const ReviewerScreen: React.FC<ReviewerScreenProps> = ({
   activeFile, theme, onClose, onFlashcardsGenerated,
 }) => {
   const insets = useSafeAreaInsets();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const isLandscape = windowWidth > windowHeight;
 
   // ── Toolbar visibility ───────────────────────────────────────────────
   const [isToolbarsVisible, setIsToolbarsVisible] = useState(true);
+  const [isDockOpen, setIsDockOpen] = useState(false);
+
+  // Fullscreen in landscape automatically (hides phone status bar + nav bar)
+  useEffect(() => {
+    const hideSystem = isLandscape || !isToolbarsVisible;
+    StatusBar.setHidden(hideSystem, 'fade');
+    if (Platform.OS === 'android') {
+      void NavigationBar.setVisibilityAsync(hideSystem ? 'hidden' : 'visible').catch(() => { });
+    }
+    return () => {
+      StatusBar.setHidden(false, 'fade');
+      if (Platform.OS === 'android') {
+        void NavigationBar.setVisibilityAsync('visible').catch(() => { });
+      }
+    };
+  }, [isLandscape, isToolbarsVisible]);
+  const scrollYShared = useSharedValue(0);
+  const scrollHandler = useAnimatedScrollHandler({
+    onScroll: (event) => {
+      scrollYShared.value = event.contentOffset.y;
+    },
+  });
   const toolbarAnim = useSharedValue(1);
 
   const showToolbars = () => {
@@ -85,14 +109,6 @@ export const ReviewerScreen: React.FC<ReviewerScreenProps> = ({
   };
   const toggleToolbars = () => (isToolbarsVisible ? hideToolbars() : showToolbars());
 
-  const topBarStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: withTiming(toolbarAnim.value === 1 ? 0 : -120) }],
-    opacity: withTiming(toolbarAnim.value),
-  }));
-  const bottomBarStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: withTiming(toolbarAnim.value === 1 ? 0 : 200) }],
-    opacity: withTiming(toolbarAnim.value),
-  }));
   const rightBarStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: withTiming(toolbarAnim.value === 1 ? 0 : 120) }],
     opacity: withTiming(toolbarAnim.value),
@@ -131,7 +147,7 @@ export const ReviewerScreen: React.FC<ReviewerScreenProps> = ({
         body: { storagePath: activeFile.storagePath, fileName: activeFile.name }
       });
       if (error) throw new Error(error.message || 'Failed to extract text');
-      
+
       let html = `<div style="font-family:sans-serif;font-size:18px;line-height:1.6;color:${theme.text};">${data.text}</div>`;
       if (fileName.endsWith('.pdf')) {
         html = `<div style="font-family:sans-serif;font-size:18px;line-height:1.6;color:${theme.text};">${data.text.replace(/\n/g, '<br/>')}</div>`;
@@ -139,7 +155,7 @@ export const ReviewerScreen: React.FC<ReviewerScreenProps> = ({
       setExtractedContent(html);
       setViewMode('extracted');
       AsyncStorage.setItem(`view_mode_${fileHash}`, 'extracted').catch(console.warn);
-      
+
       if (Platform.OS !== 'web') {
         const extractPath = `${FileSystem.documentDirectory}extracted_${fileHash}.html`;
         FileSystem.writeAsStringAsync(extractPath, html).catch(console.warn);
@@ -192,40 +208,80 @@ export const ReviewerScreen: React.FC<ReviewerScreenProps> = ({
         setIsLoading(true);
         try {
           // Instead of extracting text, display slides/pages natively using Google Docs Viewer
-          const { data, error } = await supabase.storage.from('documents').createSignedUrl(activeFile.storagePath, 60 * 60 * 24);
+          const { data, error } = await supabase.functions.invoke('r2-storage', {
+            body: { action: 'download', storagePath: activeFile.storagePath },
+          });
           if (error) throw new Error(error.message);
-          
+
+          // Direct presigned R2 URL. Previously this was wrapped in
+          // docs.google.com/gview, which handed every document's signed URL —
+          // and therefore its contents — to Google.
           if (data?.signedUrl) {
-            setViewerUrl(`https://docs.google.com/gview?embedded=true&url=${encodeURIComponent(data.signedUrl)}`);
+            setViewerUrl(data.signedUrl);
           } else {
             pushContent('Failed to generate viewer URL.');
           }
 
-          // Check if extracted content exists locally
+          // Check if extracted content exists locally first
           const extractPath = Platform.OS !== 'web' ? `${FileSystem.documentDirectory}extracted_${fileHash}.html` : null;
+          let hasExtracted = false;
           if (extractPath) {
             const info = await FileSystem.getInfoAsync(extractPath);
             if (info.exists) {
               const html = await FileSystem.readAsStringAsync(extractPath);
               setExtractedContent(html);
+              pushContent(html);
+              hasExtracted = true;
               const savedMode = await AsyncStorage.getItem(`view_mode_${fileHash}`);
-              if (savedMode === 'extracted') setViewMode('extracted');
+              if (savedMode === 'extracted' || Platform.OS === 'android' || !fileName.endsWith('.pdf')) {
+                setViewMode('extracted');
+              }
+            }
+          }
+
+          // On Android (where WebView cannot render PDFs inline) or Office docs,
+          // auto-extract text so clicking the file immediately displays its contents.
+          if (!hasExtracted && (Platform.OS === 'android' || !fileName.endsWith('.pdf'))) {
+            try {
+              const { data: extData, error: extErr } = await supabase.functions.invoke('extract-text', {
+                body: { storagePath: activeFile.storagePath, fileName: activeFile.name },
+              });
+              if (!extErr && extData?.text) {
+                const trimmed = String(extData.text).trim();
+                const formatted = fileName.endsWith('.pdf')
+                  ? trimmed.replace(/\n/g, '<br/>')
+                  : trimmed;
+                const html = `<div style="font-family:sans-serif;font-size:17px;line-height:1.65;color:${theme.text};">${formatted}</div>`;
+                setExtractedContent(html);
+                pushContent(html);
+                setViewMode('extracted');
+                if (extractPath) {
+                  FileSystem.writeAsStringAsync(extractPath, html).catch(console.warn);
+                }
+              }
+            } catch (extError) {
+              console.warn('Auto text extraction fallback:', extError);
             }
           }
         } catch (err: any) {
           pushContent(`[Viewer Error] ${err.message}`);
-        } finally { setIsLoading(false); }
+        } finally {
+          void (async () => { setIsLoading(false); })();
+        }
       } else {
         pushContent('Unsupported file type for preview.');
       }
     };
-    setEditorReady(false);
-    pendingContent.current = null;
-    setFileContent('');
-    setViewerUrl(null);
-    setExtractedContent(null);
-    setViewMode('original');
-    loadFile();
+    void (async () => {
+      setEditorReady(false);
+      pendingContent.current = null;
+      setFileContent('');
+      setViewerUrl(null);
+      setExtractedContent(null);
+      setViewMode('original');
+      await loadFile();
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeFile]);
 
   const toggleEditMode = async () => {
@@ -271,7 +327,7 @@ export const ReviewerScreen: React.FC<ReviewerScreenProps> = ({
 
   const toggleSpeech = async () => {
     if (isSpeaking) { Speech.stop(); setIsSpeaking(false); return; }
-    
+
     let contentToRead = fileContent;
     if (viewMode === 'original' && viewerUrl && !extractedContent) {
       setNeoAlertState({
@@ -279,7 +335,8 @@ export const ReviewerScreen: React.FC<ReviewerScreenProps> = ({
         message: 'To read this document aloud, we need to extract the text first. This may take a moment.',
         buttons: [
           { text: 'Cancel', style: 'cancel' },
-          { text: 'Extract & Read', onPress: async () => {
+          {
+            text: 'Extract & Read', onPress: async () => {
               try {
                 setIsLoading(true);
                 const { data, error } = await supabase.functions.invoke('extract-text', {
@@ -298,7 +355,8 @@ export const ReviewerScreen: React.FC<ReviewerScreenProps> = ({
               } finally {
                 setIsLoading(false);
               }
-          }}
+            }
+          }
         ]
       });
       return;
@@ -314,151 +372,35 @@ export const ReviewerScreen: React.FC<ReviewerScreenProps> = ({
 
   // ── Drawing ───────────────────────────────────────────────────────────
   const [paths, setPaths] = useState<DrawnPath[]>([]);
-  const [currentPath, setCurrentPath] = useState('');
   const [drawColor, setDrawColor] = useState('#FF3B30');
   const [drawSize, setDrawSize] = useState(5);
   const [drawOpacity, setDrawOpacity] = useState(1.0);
   const [isEraser, setIsEraser] = useState(false);
   const [isHighlighter, setIsHighlighter] = useState(false);
-  const [highlightColor, setHighlightColor] = useState('#FFCC00');
+  const [highlightColor] = useState('#FFCC00');
   const [redoStack, setRedoStack] = useState<DrawnPath[]>([]);
   const [activeDrawTool, setActiveDrawTool] = useState<'color' | 'size' | 'opacity' | null>(null);
+
+  const [stickyNotes, setStickyNotes] = useState<StickyNote[]>([]);
 
   // Load saved drawing
   useEffect(() => {
     if (!fileHash) return;
-    AsyncStorage.getItem(drawStorageKey).then(raw => {
-      if (raw) { try { setPaths(JSON.parse(raw)); } catch {} }
-    });
-    AsyncStorage.getItem(notesStorageKey).then(raw => {
-      if (raw) { try { setStickyNotes(JSON.parse(raw)); } catch {} }
-    });
+    void (async () => {
+      const raw1 = await AsyncStorage.getItem(drawStorageKey);
+      if (raw1) { try { setPaths(JSON.parse(raw1)); } catch { } }
+    })();
+    void (async () => {
+      const raw2 = await AsyncStorage.getItem(notesStorageKey);
+      if (raw2) { try { setStickyNotes(JSON.parse(raw2)); } catch { } }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fileHash]);
 
   const savePaths = useCallback(async (newPaths: DrawnPath[]) => {
     await AsyncStorage.setItem(drawStorageKey, JSON.stringify(newPaths));
   }, [drawStorageKey]);
 
-  // Fix stale closures in PanResponder by using a ref
-  const drawState = useRef({ drawColor, drawSize, drawOpacity, isEraser, isHighlighter: mode === 'highlight', theme });
-  const scrollYRef = useRef(0);
-  const scrollYAnim = useSharedValue(0);
-
-  const handleScroll = useCallback((e: any) => {
-    const y = Math.max(0, e.nativeEvent.contentOffset.y);
-    scrollYRef.current = y;
-    scrollYAnim.value = y;
-  }, []);
-
-  const documentOverlayStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: -scrollYAnim.value }],
-    ...StyleSheet.absoluteFill,
-    overflow: 'visible',
-  }));
-
-  useEffect(() => {
-    const hl = mode === 'highlight';
-    setIsHighlighter(hl);
-    drawState.current = { drawColor, drawSize, drawOpacity, isEraser, isHighlighter: hl, theme };
-  }, [mode]);
-
-  const panResponder = useRef(
-    PanResponder.create({
-      onStartShouldSetPanResponder: () => true,
-      onMoveShouldSetPanResponder: () => true,
-      onPanResponderGrant: (e) => {
-        const { pageX, pageY } = e.nativeEvent;
-        const docY = pageY + scrollYRef.current;
-        if (!drawState.current.isEraser) {
-          setCurrentPath(`M${pageX.toFixed(1)},${docY.toFixed(1)}`);
-        }
-      },
-      onPanResponderMove: (e) => {
-        const { pageX, pageY } = e.nativeEvent;
-        const docY = pageY + scrollYRef.current;
-        
-        if (drawState.current.isEraser) {
-          setPaths(ps => {
-            let changed = false;
-            const keep = ps.filter(p => {
-              const coords = p.d.match(/[\d.]+,[\d.]+/g);
-              if (!coords) return true;
-              for (const coord of coords) {
-                const [x, y] = coord.split(',').map(Number);
-                const dist = Math.sqrt(Math.pow(x - pageX, 2) + Math.pow(y - docY, 2));
-                if (dist < 30) {
-                  changed = true;
-                  return false; // Erase this path
-                }
-              }
-              return true;
-            });
-            if (changed) savePaths(keep);
-            return keep;
-          });
-        } else {
-          setCurrentPath(prev => prev + ` L${pageX.toFixed(1)},${docY.toFixed(1)}`);
-        }
-      },
-      onPanResponderRelease: () => {
-        if (drawState.current.isEraser) {
-          setCurrentPath('');
-          return;
-        }
-        setCurrentPath(prev => {
-          if (prev) {
-            const { drawColor, drawSize, drawOpacity, isHighlighter } = drawState.current;
-            const newPath: DrawnPath = {
-              d: prev,
-              color: isHighlighter ? highlightColor : drawColor,
-              size: isHighlighter ? 24 : drawSize,
-              opacity: isHighlighter ? 0.35 : drawOpacity,
-            };
-            setPaths(ps => {
-              const updated = [...ps, newPath];
-              savePaths(updated);
-              return updated;
-            });
-            setRedoStack([]);
-          }
-          return '';
-        });
-      },
-    })
-  ).current;
-
-  // Undo/Redo
-  const undoDraw = () => {
-    setPaths(ps => {
-      if (!ps.length) return ps;
-      const last = ps[ps.length - 1];
-      const newPs = ps.slice(0, -1);
-      setRedoStack(rs => [...rs, last]);
-      savePaths(newPs);
-      return newPs;
-    });
-  };
-  const redoDraw = () => {
-    setRedoStack(rs => {
-      if (!rs.length) return rs;
-      const last = rs[rs.length - 1];
-      setPaths(ps => { const np = [...ps, last]; savePaths(np); return np; });
-      return rs.slice(0, -1);
-    });
-  };
-  const clearDraw = () => {
-    setNeoAlertState({
-      title: 'Clear drawing?',
-      message: 'This cannot be undone.',
-      buttons: [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Clear', style: 'destructive', onPress: () => { setPaths([]); setRedoStack([]); savePaths([]); } },
-      ]
-    });
-  };
-
-  // ── Sticky notes ──────────────────────────────────────────────────────
-  const [stickyNotes, setStickyNotes] = useState<StickyNote[]>([]);
   const [pendingNote, setPendingNote] = useState<{ x: number; y: number } | null>(null);
   const [noteText, setNoteText] = useState('');
   const [viewingNote, setViewingNote] = useState<StickyNote | null>(null);
@@ -467,24 +409,77 @@ export const ReviewerScreen: React.FC<ReviewerScreenProps> = ({
     await AsyncStorage.setItem(notesStorageKey, JSON.stringify(notes));
   }, [notesStorageKey]);
 
-  const handleCommentTap = (e: GestureResponderEvent) => {
-    if (mode !== 'comment') return;
-    const { pageX, pageY } = e.nativeEvent;
-    const docY = pageY + scrollYRef.current;
-    setPendingNote({ x: pageX, y: docY });
-    setNoteText('');
+  const [scrollY, setScrollY] = useState(0);
+
+  // Undo/Redo/Clear for drawing paths
+  const undoDraw = () => {
+    if (!paths.length) return;
+    const last = paths[paths.length - 1];
+    const updated = paths.slice(0, -1);
+    setPaths(updated);
+    setRedoStack((r) => [...r, last]);
+    savePaths(updated);
+  };
+
+  const redoDraw = () => {
+    if (!redoStack.length) return;
+    const next = redoStack[redoStack.length - 1];
+    const updatedRedo = redoStack.slice(0, -1);
+    const updatedPaths = [...paths, next];
+    setRedoStack(updatedRedo);
+    setPaths(updatedPaths);
+    savePaths(updatedPaths);
+  };
+
+  const clearInk = (kind: 'pen' | 'highlight') => {
+    const isHighlight = kind === 'highlight';
+    const targets = paths.filter(p => !p.isEraser && (isHighlight ? p.isHighlighter === true : !p.isHighlighter));
+    if (!targets.length) {
+      setNeoAlertState({
+        title: isHighlight ? 'No highlights' : 'No pen strokes',
+        message: isHighlight ? 'Nothing to clear on the highlight layer.' : 'Nothing to clear on the pen layer.',
+      });
+      return;
+    }
+    setNeoAlertState({
+      title: isHighlight ? 'Clear highlights?' : 'Clear pen strokes?',
+      message: isHighlight
+        ? `${targets.length} highlight${targets.length === 1 ? '' : 's'} will be removed. Pen strokes stay.`
+        : `${targets.length} pen stroke${targets.length === 1 ? '' : 's'} will be removed. Highlights stay.`,
+      buttons: [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Clear',
+          style: 'destructive',
+          onPress: () => {
+            const updated = paths.filter(p => p.isEraser || (isHighlight ? !p.isHighlighter : p.isHighlighter));
+            setPaths(updated);
+            setRedoStack([]);
+            savePaths(updated);
+          }
+        },
+      ]
+    });
   };
 
   const saveNote = () => {
     if (!pendingNote || !noteText.trim()) { setPendingNote(null); return; }
-    const note: StickyNote = { id: Date.now().toString(), x: pendingNote.x, y: pendingNote.y, text: noteText.trim() };
-    setStickyNotes(ns => { const updated = [...ns, note]; saveNotes(updated); return updated; });
+    const note: StickyNote = { id: `${Date.now()}-${Crypto.randomUUID()}`, x: pendingNote.x, y: pendingNote.y, text: noteText.trim() };
+    setStickyNotes(ns => {
+      const updated = [...ns, note];
+      saveNotes(updated);
+      return updated;
+    });
     setPendingNote(null);
     setNoteText('');
   };
 
   const deleteNote = (id: string) => {
-    setStickyNotes(ns => { const updated = ns.filter(n => n.id !== id); saveNotes(updated); return updated; });
+    setStickyNotes(ns => {
+      const updated = ns.filter(n => n.id !== id);
+      saveNotes(updated);
+      return updated;
+    });
     setViewingNote(null);
   };
 
@@ -492,8 +487,9 @@ export const ReviewerScreen: React.FC<ReviewerScreenProps> = ({
   const [isAIModalOpen, setIsAIModalOpen] = useState(false);
   const [isCachedModalOpen, setIsCachedModalOpen] = useState(false);
   const [isPomodoroModalOpen, setIsPomodoroModalOpen] = useState(false);
-  
+
   const {
+    apiKeys,
     isGlobalPomodoroActive: isReadingPomoActive,
     globalPomodoroMode: readingPomoMode,
     globalPomodoroTimeLeft: readingPomoTimeLeft,
@@ -506,121 +502,154 @@ export const ReviewerScreen: React.FC<ReviewerScreenProps> = ({
   const [isGenerating, setIsGenerating] = useState(false);
   const [queueStatus, setQueueStatus] = useState<string | null>(null);
 
-  const triggerGeneration = async (existingQueueId?: string) => {
-    if (!activeFile.storagePath) { 
+  const triggerGeneration = async (existingQueueId?: string, skipByok = false) => {
+    if (!activeFile.storagePath) {
       setNeoAlertState({ title: 'Upload Required', message: 'File not uploaded yet. Re-import it!' });
-      return; 
+      return;
     }
+    const activeByok = !skipByok && apiKeys.length > 0 ? apiKeys[0] : null;
     setIsGenerating(true);
     try {
-      // Auto-cleanup any stuck processes in the queue before starting
-      await supabase.rpc('auto_cleanup_queue');
-      
+      const hasExtractedText = typeof fileContent === 'string' && fileContent.trim().length > 0;
+      let effectiveChunkIndex = chunkIndex;
+      let chunkSlice = hasExtractedText
+        ? fileContent.slice(effectiveChunkIndex * 15000, (effectiveChunkIndex + 1) * 15000)
+        : undefined;
+
+      // Wrap back to chunk 0 if we've already covered every chunk of this document
+      if (hasExtractedText && (!chunkSlice || !chunkSlice.trim()) && effectiveChunkIndex > 0) {
+        effectiveChunkIndex = 0;
+        chunkSlice = fileContent.slice(0, 15000);
+      }
+
       const { data, error } = await supabase.functions.invoke('generate-flashcards', {
-        body: { 
-          storagePath: activeFile.storagePath, 
-          fileName: activeFile.name, 
-          chunkIndex, 
-          includeImages, 
-          editedText: fileContent,
-          queueId: existingQueueId
+        body: {
+          storagePath: activeFile.storagePath,
+          fileName: activeFile.name,
+          chunkIndex: effectiveChunkIndex,
+          includeImages,
+          editedText: chunkSlice,
+          isPreSliced: hasExtractedText,
+          questionType,
+          queueId: existingQueueId,
+          userApiKey: activeByok?.key,
+          byokProvider: activeByok?.provider,
+          skipByok,
         },
       });
-      if (error) throw new Error(error.message || 'Failed to generate flashcards.');
-      
+      if (error) {
+        let parsedBody: any = null;
+        try {
+          if (typeof (error as any)?.context?.json === 'function') {
+            parsedBody = await (error as any).context.json();
+          }
+        } catch {
+          // Ignore non-JSON error context
+        }
+        if (parsedBody?.errorCode && String(parsedBody.errorCode).startsWith('BYOK_') && parsedBody?.canFallbackToDaily) {
+          setQueueStatus(null);
+          setIsGenerating(false);
+          setNeoAlertState({
+            title: `${parsedBody.provider || 'BYOK'} Key Error`,
+            message: `${parsedBody.error}\n\nWould you like to use your daily balance instead?`,
+            buttons: [
+              { text: 'Cancel', style: 'cancel' },
+              {
+                text: 'Use Daily Balance',
+                onPress: () => {
+                  void triggerGeneration(undefined, true);
+                },
+              },
+            ],
+          });
+          return;
+        }
+        throw new Error(parsedBody?.error || error.message || 'Failed to generate flashcards.');
+      }
+
       // Handle Queue
       if (data?.status === 'queued') {
         const qId = data.queueId;
         setQueueStatus('Waiting in Queue...');
-        
+
+        let settled = false;
+        const channel = supabase.channel(`queue_${qId}`);
+        const queueTimeout = setTimeout(async () => {
+          if (settled) return;
+          settled = true;
+          supabase.removeChannel(channel);
+          if (qId) {
+            await supabase.from('generation_queue').update({ status: 'failed' }).eq('id', qId);
+          }
+          setQueueStatus(null);
+          setIsGenerating(false);
+          setNeoAlertState({
+            title: 'Queue Timed Out',
+            message: 'The generation queue took too long. Stuck items were cleared — please try again.',
+          });
+        }, 60_000);
+
         // Listen to Database Trigger changing it to 'your_turn'
-        const channel = supabase.channel(`queue_${qId}`)
-          .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'generation_queue', filter: `id=eq.${qId}` }, 
-          (payload) => {
-            if (payload.new.status === 'your_turn') {
-               supabase.removeChannel(channel);
-               setQueueStatus('Your turn! Processing...');
-               triggerGeneration(qId);
+        channel
+          .on(
+            'postgres_changes',
+            { event: 'UPDATE', schema: 'public', table: 'generation_queue', filter: `id=eq.${qId}` },
+            (payload) => {
+              if (settled) return;
+              if (payload.new.status === 'your_turn') {
+                settled = true;
+                clearTimeout(queueTimeout);
+                supabase.removeChannel(channel);
+                setQueueStatus('Your turn! Processing...');
+                void triggerGeneration(qId);
+              } else if (payload.new.status === 'failed') {
+                settled = true;
+                clearTimeout(queueTimeout);
+                supabase.removeChannel(channel);
+                setQueueStatus(null);
+                setIsGenerating(false);
+                setNeoAlertState({
+                  title: 'AI Generation Error',
+                  message: 'Queued generation failed. Please try again.',
+                });
+              }
             }
-          }).subscribe();
+          )
+          .subscribe();
         return; // Exit early, keep isGenerating true!
       }
 
-      if (data?.flashcards) { 
-        setChunkIndex(c => {
-          const newIdx = c + 1;
-          AsyncStorage.setItem(`flashcards_chunk_${fileHash}`, newIdx.toString());
-          return newIdx;
-        });
+      if (data?.flashcards) {
+        const nextChunk = effectiveChunkIndex + 1;
+        setChunkIndex(nextChunk);
+        void AsyncStorage.setItem(`flashcards_chunk_${fileHash}_${questionType}`, nextChunk.toString());
         setSessionFlashcards(data.flashcards);
         setQueueStatus(null);
         setIsGenerating(false);
-        
-        // Save to cache
-        const cacheKey = `flashcards_${fileHash}`;
-        AsyncStorage.getItem(cacheKey).then(existing => {
+
+        // Save to per-style cache (plus legacy key for MCQ)
+        const styleCacheKey = `flashcards_${fileHash}_${questionType}`;
+        AsyncStorage.getItem(styleCacheKey).then(async (existing) => {
           let arr = [];
           if (existing) arr = JSON.parse(existing);
           arr = [...arr, ...data.flashcards];
-          AsyncStorage.setItem(cacheKey, JSON.stringify(arr));
+          await AsyncStorage.setItem(styleCacheKey, JSON.stringify(arr));
+          if (questionType === 'mcq') {
+            await AsyncStorage.setItem(`flashcards_${fileHash}`, JSON.stringify(arr));
+          }
+          void syncCloudWorkspaceFromLocal();
         }).catch(console.warn);
 
         setIsSessionActive(true);
-        setIsAIModalOpen(false); 
+        setIsAIModalOpen(false);
       }
       else if (data?.error) {
         throw new Error(data.error);
       }
-    } catch (err: any) { 
-      setNeoAlertState({ title: 'AI Generation Error', message: err.message }); 
+    } catch (err: any) {
+      setNeoAlertState({ title: 'AI Generation Error', message: err.message });
       setQueueStatus(null);
       setIsGenerating(false);
-    }
-  };
-
-  // ── OCR Tool ────────────────────────────────────────────────────────
-  const [isOCRProcessing, setIsOCRProcessing] = useState(false);
-  const [ocrResult, setOcrResult] = useState<string | null>(null);
-
-  const handleOCR = async () => {
-    try {
-      const permissionResult = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!permissionResult.granted) {
-        setNeoAlertState({ title: 'Permission Denied', message: 'You need to allow camera roll permissions to extract text.' });
-        return;
-      }
-      
-      const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions.Images,
-        allowsEditing: true,
-        base64: true,
-        quality: 0.8,
-      });
-
-      if (!result.canceled && result.assets && result.assets.length > 0) {
-        setIsOCRProcessing(true);
-        const asset = result.assets[0];
-        
-        const { data, error } = await supabase.functions.invoke('ocr-extract', {
-          body: {
-            base64Image: asset.base64,
-            mimeType: asset.mimeType || 'image/jpeg',
-          },
-        });
-
-        if (error) throw new Error(error.message);
-        if (data?.error) throw new Error(data.error);
-
-        if (data?.text) {
-          setOcrResult(data.text);
-        } else {
-          throw new Error('No text was found in this image.');
-        }
-      }
-    } catch (err: any) {
-      setNeoAlertState({ title: 'OCR Failed', message: err.message });
-    } finally {
-      setIsOCRProcessing(false);
     }
   };
 
@@ -628,16 +657,18 @@ export const ReviewerScreen: React.FC<ReviewerScreenProps> = ({
   const [fcTimerSecs, setFcTimerSecs] = useState('10');
   const [fcSessionTimerMins, setFcSessionTimerMins] = useState('0');
   const [fcSkipEnabled, setFcSkipEnabled] = useState(true);
+  const [questionType, setQuestionType] = useState<StudyQuestionMode>('mcq');
   const [pomoReviewMins, setPomoReviewMins] = useState('20');
   const [pomoRestMins, setPomoRestMins] = useState('5');
   const [chunkIndex, setChunkIndex] = useState(0);
 
-  // Restore chunkIndex on mount
+  // Restore chunkIndex per card style
   useEffect(() => {
-    AsyncStorage.getItem(`flashcards_chunk_${fileHash}`).then(idx => {
-      if (idx) setChunkIndex(parseInt(idx));
+    setChunkIndex(0);
+    AsyncStorage.getItem(`flashcards_chunk_${fileHash}_${questionType}`).then(idx => {
+      if (idx) setChunkIndex(parseInt(idx, 10) || 0);
     });
-  }, [fileHash]);
+  }, [fileHash, questionType]);
 
   // ── Global Pomodoro Timer Effect handles ticking in App.tsx ──
   const formatPomoTime = (secs: number) => {
@@ -660,14 +691,84 @@ export const ReviewerScreen: React.FC<ReviewerScreenProps> = ({
   // ─────────────────────────────────────────────────────────────────────
   return (
     <View style={[styles.container, { backgroundColor: theme.primary }]}>
-      <StatusBar hidden={!isToolbarsVisible} />
+      <StatusBar hidden={isLandscape || !isToolbarsVisible} />
+
+      {/* ── TOP BAR ───────────────────────────────────────────────── */}
+      {isToolbarsVisible && (
+        <View style={[styles.topBar, { paddingTop: isLandscape ? 6 : insets.top + 2, paddingBottom: isLandscape ? 12 : 8, backgroundColor: isReadingPomoActive ? (readingPomoMode === 'break' ? '#4ECDC4' : theme.primary) : theme.primary }]}>
+          <View style={styles.iconBtnWrapper}>
+            <View style={[styles.iconBtnShadow, { backgroundColor: theme.border }]} />
+            <Pressable
+              style={({ pressed }) => [styles.iconBtn, { backgroundColor: theme.primary, borderColor: theme.border, opacity: isReadingPomoActive ? 0.5 : 1 }, pressed && styles.pressed]}
+              onPress={() => {
+                if (isReadingPomoActive) {
+                  setNeoAlertState({ title: 'Focus Lock', message: 'You are in a focus session. Finish it before leaving!' });
+                  return;
+                }
+                onClose();
+              }}
+            >
+              <Feather name="arrow-left" size={22} color={theme.text} />
+            </Pressable>
+          </View>
+
+          <Text style={[styles.headerTitle, { color: isReadingPomoActive && readingPomoMode !== 'focus' ? '#FFF' : theme.text }]} numberOfLines={1}>
+            {isReadingPomoActive
+              ? (readingPomoMode === 'focus' ? `FOCUS - ${formatPomoTime(readingPomoTimeLeft)}` : `BREAK - ${formatPomoTime(readingPomoTimeLeft)}`)
+              : (activeFile?.name || 'Reviewer')}
+          </Text>
+
+          {!isReadingPomoActive && (
+            <Pressable
+              onPress={() => setMode((prev) => (prev === 'read' ? 'edit' : 'read'))}
+              style={({ pressed }) => [
+                styles.modeBadge,
+                {
+                  backgroundColor:
+                    mode === 'edit'
+                      ? '#FFE9A6'
+                      : mode === 'draw'
+                        ? '#FF6B8B'
+                        : mode === 'highlight'
+                          ? '#FFCC00'
+                          : mode === 'comment'
+                            ? '#FF9500'
+                            : '#E8F8F5',
+                  borderColor: theme.border,
+                },
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text style={{ fontSize: 11, fontWeight: '900', color: theme.text }}>
+                {mode === 'edit' ? 'EDIT' : mode === 'draw' ? 'DRAW' : mode === 'highlight' ? 'HLGHT' : mode === 'comment' ? 'NOTE' : 'READ'}
+              </Text>
+            </Pressable>
+          )}
+
+          <View style={{ flexDirection: 'row', gap: 10 }}>
+            {viewerUrl && (
+              <View style={styles.iconBtnWrapper}>
+                <View style={[styles.iconBtnShadow, { backgroundColor: theme.border }]} />
+                <Pressable
+                  style={({ pressed }) => [styles.iconBtn, { backgroundColor: viewMode === 'extracted' ? '#4ECDC4' : theme.primary, borderColor: theme.border }, pressed && styles.pressed]}
+                  onPress={extractDocument}>
+                  <Feather name={viewMode === 'extracted' ? 'file-text' : 'type'} size={18} color={viewMode === 'extracted' ? '#FFF' : theme.text} />
+                </Pressable>
+              </View>
+            )}
+
+            <View style={styles.iconBtnWrapper}>
+              <View style={[styles.iconBtnShadow, { backgroundColor: theme.border }]} />
+              <Pressable style={({ pressed }) => [styles.iconBtn, { backgroundColor: theme.primary, borderColor: theme.border }, pressed && styles.pressed]} onPress={toggleToolbars}>
+                <Feather name={isToolbarsVisible ? 'maximize' : 'minimize'} size={18} color={theme.text} />
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      )}
 
       {/* ── Document (RichEditor) ──────────────────────────────────── */}
-      <View
-        style={styles.editorContainer}
-        onStartShouldSetResponder={() => mode === 'comment'}
-        onResponderGrant={handleCommentTap}
-      >
+      <View style={[styles.editorContainer, !isToolbarsVisible && { paddingTop: isLandscape ? 4 : insets.top }, isLandscape && isToolbarsVisible && mode === 'read' && { paddingLeft: 62 }]}>
         {isReadingPomoActive && readingPomoMode === 'break' && (
           <View style={[StyleSheet.absoluteFill, { backgroundColor: '#4ECDC4', zIndex: 999, justifyContent: 'center', alignItems: 'center' }]}>
             <Feather name="coffee" size={80} color="#FFF" />
@@ -679,339 +780,373 @@ export const ReviewerScreen: React.FC<ReviewerScreenProps> = ({
         )}
         {isLoading ? (
           <View style={styles.loadingBox}>
-            <Text style={{ color: theme.text, fontSize: 18, fontWeight: '700' }}>Loading document…</Text>
+            <View style={{ position: 'relative' }}>
+              <View style={{ position: 'absolute', top: 4, left: 4, right: -4, bottom: -4, borderRadius: 16, backgroundColor: theme.border }} />
+              <View style={{ backgroundColor: '#FFFDF9', borderWidth: 3.5, borderColor: theme.border, borderRadius: 16, paddingHorizontal: 24, paddingVertical: 18, alignItems: 'center', gap: 10 }}>
+                <ActivityIndicator size="large" color="#000" />
+                <Text style={{ color: theme.text, fontSize: 15, fontWeight: '900' }}>Loading & preparing document…</Text>
+              </View>
+            </View>
           </View>
         ) : viewerUrl && viewMode === 'original' ? (
-          <WebView
-            source={{ uri: viewerUrl }}
-            style={[styles.scrollView, { flex: 1, backgroundColor: theme.primary, opacity: 0.99 }]}
-            startInLoadingState={true}
-            scalesPageToFit={true}
-            injectedJavaScript={`
-              const meta = document.createElement('meta');
-              meta.setAttribute('content', 'width=device-width, initial-scale=1, maximum-scale=5.0, user-scalable=yes');
-              meta.setAttribute('name', 'viewport');
-              document.getElementsByTagName('head')[0].appendChild(meta);
-              true;
-            `}
-            onScroll={handleScroll}
-            scrollEventThrottle={16}
-            renderLoading={() => (
-              <View style={[styles.loadingBox, { position: 'absolute', width: '100%', height: '100%' }]}>
-                <Text style={{ color: theme.text, fontSize: 18, fontWeight: '700' }}>Loading preview…</Text>
+          // WKWebView renders PDFs inline; Android's WebView cannot, and no
+          // WebView can render .docx/.pptx. Those hand off to the device's own
+          // viewer instead of routing the file through a third party.
+          Platform.OS !== 'android' && activeFile?.name?.toLowerCase().endsWith('.pdf') ? (
+            <WebView
+              source={{ uri: viewerUrl }}
+              style={[styles.scrollView, { flex: 1, backgroundColor: theme.primary, opacity: 0.99 }]}
+              startInLoadingState={true}
+              scalesPageToFit={true}
+              injectedJavaScript={`
+                const meta = document.createElement('meta');
+                meta.setAttribute('content', 'width=device-width, initial-scale=1, maximum-scale=5.0, user-scalable=yes');
+                meta.setAttribute('name', 'viewport');
+                document.getElementsByTagName('head')[0].appendChild(meta);
+                true;
+              `}
+              onScroll={(e: any) => {
+                const y = e.nativeEvent.contentOffset.y;
+                scrollYShared.value = y;
+                setScrollY(y);
+              }}
+              renderLoading={() => (
+                <View style={[styles.loadingBox, { position: 'absolute', width: '100%', height: '100%' }]}>
+                  <Text style={{ color: theme.text, fontSize: 18, fontWeight: '700' }}>Loading preview…</Text>
+                </View>
+              )}
+            />
+          ) : (
+            <View style={styles.loadingBox}>
+              <View style={[styles.actionBtnWrapper, { alignSelf: 'stretch', marginLeft: 24, marginRight: 78 }]}>
+                <View style={[styles.actionBtnShadow, { backgroundColor: theme.border }]} />
+                <Pressable
+                  style={({ pressed }) => [styles.actionBtn, { backgroundColor: '#FFE9A6', borderColor: theme.border }, pressed && styles.pressed]}
+                  onPress={() => { void Linking.openURL(viewerUrl); }}
+                >
+                  <Text style={[styles.actionBtnText, { color: theme.text }]}>Open document</Text>
+                </Pressable>
               </View>
-            )}
-          />
-        ) : (
+            </View>
+          )
+        ) : mode === 'edit' ? (
           <RichEditor
             key={`${fileHash || 'editor'}-${viewMode}`}
             ref={richText}
             initialContentHTML=""
             disabled={!isEditMode}
+            useContainer={false}
             editorStyle={{
               backgroundColor: theme.primary,
               color: theme.text,
-              contentCSSText: `font-size:18px;line-height:32px;font-weight:500;font-family:sans-serif;padding-top:${insets.top + 80}px;padding-bottom:160px;padding-left:25px;padding-right:80px;`,
+              contentCSSText: `font-size:17px;line-height:30px;font-weight:500;font-family:sans-serif;padding-top:12px;padding-bottom:28px;padding-left:16px;padding-right:16px;`,
             }}
             style={[styles.scrollView, { opacity: 0.99 }]}
-            useContainer={false}
-            onScroll={handleScroll}
             editorInitializedCallback={() => {
               setEditorReady(true);
               const content = (viewerUrl && viewMode === 'extracted') ? extractedContent : (pendingContent.current ?? fileContent);
               if (content) { richText.current?.setContentHTML(content); pendingContent.current = null; }
             }}
           />
+        ) : (
+          <Animated.ScrollView
+            key={`scroll-${fileHash || 'reader'}`}
+            style={[styles.scrollView, { backgroundColor: theme.primary }]}
+            contentContainerStyle={{ paddingHorizontal: 18, paddingTop: 14, paddingBottom: 40 }}
+            scrollEventThrottle={16}
+            onScroll={scrollHandler}
+            showsVerticalScrollIndicator={true}
+          >
+            <Text selectable style={{ fontSize: 17, lineHeight: 30, fontWeight: '500', color: theme.text }}>
+              {htmlToReadableText((viewerUrl && viewMode === 'extracted' ? extractedContent : fileContent) || '')}
+            </Text>
+          </Animated.ScrollView>
         )}
 
-        {/* ── Document Overlay Layer (Drawing & Pins) ── */}
-        <Animated.View
-          style={documentOverlayStyle}
-          pointerEvents={mode === 'draw' || mode === 'highlight' ? 'box-only' : 'box-none'}
-          {...(mode === 'draw' || mode === 'highlight' ? panResponder.panHandlers : {})}
-        >
-          {(mode === 'draw' || mode === 'highlight' || paths.length > 0) && (
-            <Svg width={SW} height={SH} style={[StyleSheet.absoluteFill, { overflow: 'visible' }]} pointerEvents="none">
-              {paths.map((p, i) => (
-                <Path
-                  key={i}
-                  d={p.d}
-                  stroke={p.color}
-                  strokeWidth={p.size}
-                  strokeOpacity={p.opacity}
-                  fill="none"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              ))}
-              {currentPath ? (
-                <Path
-                  d={currentPath}
-                  stroke={isEraser ? theme.primary : (isHighlighter ? highlightColor : drawColor)}
-                  strokeWidth={isEraser ? drawSize * 4 : (isHighlighter ? 24 : drawSize)}
-                  strokeOpacity={isEraser ? 1 : (isHighlighter ? 0.35 : drawOpacity)}
-                  fill="none"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              ) : null}
-            </Svg>
-          )}
+        {/* ── Native Skia GPU Drawing, Highlighting & Sticky Notes Layer ── */}
+        <SkiaCanvasOverlay
+          paths={paths}
+          onPathsChange={(newPaths) => {
+            setPaths(newPaths);
+            setRedoStack([]);
+            savePaths(newPaths);
+          }}
+          scrollY={scrollY}
+          scrollYShared={scrollYShared}
+          mode={mode}
+          drawColor={drawColor}
+          drawSize={drawSize}
+          drawOpacity={drawOpacity}
+          isEraser={isEraser}
+          isHighlighter={isHighlighter}
+          highlightColor={highlightColor}
+          stickyNotes={stickyNotes}
+          onAddNoteTap={(pt) => {
+            setPendingNote(pt);
+            setNoteText('');
+          }}
+          onOpenNote={(note) => {
+            setViewingNote(note);
+          }}
+          theme={theme}
+        />
+        {/* ── RIGHT SIDEBAR (inside editorContainer) ── */}
+        {isToolbarsVisible && (
+          <Animated.View style={[styles.rightSidebar, { top: 10 }, rightBarStyle]}>
 
-          {/* ── Sticky note pins ── */}
-          {stickyNotes.map(note => (
-            <Pressable
-              key={note.id}
-              style={[styles.notePinOuter, { left: note.x - 14, top: note.y - 14 }]}
-              onPress={() => setViewingNote(note)}
-            >
-              <Feather name="message-circle" size={28} color="#FF9500" />
-            </Pressable>
-          ))}
-        </Animated.View>
+            {/* ── READ mode: Collapsible floating tool dock ── */}
+            {mode === 'read' && (
+              !isDockOpen ? (
+                <SideBtn icon="sliders" color="#FFE9A6" borderColor={theme.border} onPress={() => setIsDockOpen(true)} />
+              ) : (
+                <>
+                  <SideBtn icon="x" color="#FFF" borderColor={theme.border} onPress={() => setIsDockOpen(false)} />
+                  <SideBtn icon="edit-2" color="#FFE9A6" borderColor={theme.border} onPress={() => { setIsEditMode(true); setModeSafe('edit'); }} />
+                  <SideBtn icon="pen-tool" color="#FFB3C1" borderColor={theme.border} onPress={() => setModeSafe('draw')} />
+                  <SideBtn icon="marker" color="#FFCC00" borderColor={theme.border} isMaterial={true} onPress={() => setModeSafe('highlight')} />
+                  <SideBtn icon="message-circle" color="#FFD580" borderColor={theme.border} onPress={() => setModeSafe('comment')} />
+                  <SideBtn icon={isSpeaking ? 'square' : 'volume-2'} color={isSpeaking ? '#FF6B8B' : '#B8E986'} borderColor={theme.border} onPress={toggleSpeech} />
+                </>
+              )
+            )}
+
+            {/* ── EDIT mode: formatting tools ── */}
+            {mode === 'edit' && (
+              <>
+                {/* Done / exit edit */}
+                <SideBtn icon="check" color="#B8E986" borderColor={theme.border} onPress={toggleEditMode} />
+                <View style={styles.sidebarDivider} />
+                {EDIT_ACTIONS.map(({ action, icon }) => (
+                  <SideBtnSmall key={action} icon={icon} borderColor={theme.border} theme={theme}
+                    onPress={() => richText.current?.sendAction(action, 'result')} />
+                ))}
+              </>
+            )}
+
+            {/* ── DRAW mode: draw tools ── */}
+            {mode === 'draw' && (
+              <View style={{ alignItems: 'center' }}>
+                <SideBtn icon="x" color="#FF3B30" borderColor={theme.border} onPress={() => { setModeSafe('read'); setIsEraser(false); setIsHighlighter(false); setActiveDrawTool(null); }} />
+                <View style={styles.sidebarDivider} />
+
+                {/* Color Picker Toggle */}
+                <View style={{ position: 'relative' }}>
+                  <Pressable onPress={() => setActiveDrawTool(a => a === 'color' ? null : 'color')}
+                    style={[styles.colorDot, { backgroundColor: drawColor, borderColor: theme.border, borderWidth: 2.5, marginVertical: 4 }]} />
+
+                  {/* Horizontal Sub-menu for Colors */}
+                  {activeDrawTool === 'color' && (
+                    <View style={[styles.drawSubMenu, { backgroundColor: theme.primary, borderColor: theme.border, right: 45, top: 0, width: 150, flexWrap: 'wrap', flexDirection: 'row', gap: 6 }]}>
+                      {DRAW_COLORS.map(c => (
+                        <Pressable key={c} onPress={() => { setDrawColor(c); setIsEraser(false); setActiveDrawTool(null); }}
+                          style={[styles.colorDot, { width: 24, height: 24, backgroundColor: c, borderColor: drawColor === c ? '#000' : '#CCC', borderWidth: drawColor === c ? 2 : 1 }]} />
+                      ))}
+                    </View>
+                  )}
+                </View>
+
+                {/* Stroke Size Toggle */}
+                <View style={{ position: 'relative' }}>
+                  <Pressable onPress={() => setActiveDrawTool(a => a === 'size' ? null : 'size')}
+                    style={[styles.sizeBtn, { backgroundColor: '#FFF', borderColor: theme.border, marginVertical: 4 }]}>
+                    <Text style={{ fontSize: 11, fontWeight: '900', color: theme.text }}>
+                      {STROKE_SIZES.find(s => s.value === drawSize)?.label || 'M'}
+                    </Text>
+                  </Pressable>
+
+                  {activeDrawTool === 'size' && (
+                    <View style={[styles.drawSubMenu, { backgroundColor: theme.primary, borderColor: theme.border, right: 45, top: 0 }]}>
+                      {STROKE_SIZES.map(({ label, value }) => (
+                        <Pressable key={label} onPress={() => { setDrawSize(value); setActiveDrawTool(null); }}
+                          style={[styles.sizeBtn, { backgroundColor: drawSize === value ? theme.text : '#FFF', borderColor: theme.border }]}>
+                          <Text style={{ fontSize: 11, fontWeight: '900', color: drawSize === value ? theme.primary : theme.text }}>{label}</Text>
+                        </Pressable>
+                      ))}
+                    </View>
+                  )}
+                </View>
+
+                {/* Opacity Toggle */}
+                <View style={{ position: 'relative' }}>
+                  <Pressable onPress={() => setActiveDrawTool(a => a === 'opacity' ? null : 'opacity')}
+                    style={[styles.sizeBtn, { backgroundColor: '#FFF', borderColor: theme.border, marginVertical: 4 }]}>
+                    <Text style={{ fontSize: 9, fontWeight: '900', color: theme.text }}>
+                      {drawOpacity === 1.0 ? '●●●' : drawOpacity === 0.6 ? '●●○' : '●○○'}
+                    </Text>
+                  </Pressable>
+
+                  {activeDrawTool === 'opacity' && (
+                    <View style={[styles.drawSubMenu, { backgroundColor: theme.primary, borderColor: theme.border, right: 45, top: 0 }]}>
+                      {([1.0, 0.6, 0.3] as const).map(op => (
+                        <Pressable key={op} onPress={() => { setDrawOpacity(op); setActiveDrawTool(null); }}
+                          style={[styles.sizeBtn, { backgroundColor: drawOpacity === op ? theme.text : '#FFF', borderColor: theme.border }]}>
+                          <Text style={{ fontSize: 9, fontWeight: '900', color: drawOpacity === op ? theme.primary : theme.text }}>
+                            {op === 1.0 ? '●●●' : op === 0.6 ? '●●○' : '●○○'}
+                          </Text>
+                        </Pressable>
+                      ))}
+                    </View>
+                  )}
+                </View>
+
+                <View style={styles.sidebarDivider} />
+                <View style={{ gap: 8 }}>
+                  <SideBtnSmall icon="eraser" isMaterial={true} borderColor={theme.border} theme={theme} highlight={isEraser} highlightColor="#FF6B8B"
+                    onPress={() => { setIsEraser(e => !e); setIsHighlighter(false); setActiveDrawTool(null); }} />
+                  <SideBtnSmall icon="marker" isMaterial={true} borderColor={theme.border} theme={theme} highlight={isHighlighter} highlightColor="#FFCC00"
+                    onPress={() => { setIsHighlighter(e => !e); setIsEraser(false); setActiveDrawTool(null); }} />
+                  <SideBtnSmall icon="rotate-ccw" borderColor={theme.border} theme={theme} onPress={undoDraw} />
+                  <SideBtnSmall icon="rotate-cw" borderColor={theme.border} theme={theme} onPress={redoDraw} />
+                  <SideBtnSmall icon="trash-2" borderColor={theme.border} theme={theme} iconColor="#FF3B30" onPress={() => clearInk('pen')} />
+                </View>
+              </View>
+            )}
+
+            {/* ── HIGHLIGHT mode: highlight tools ── */}
+            {mode === 'highlight' && (
+              <View style={{ alignItems: 'center' }}>
+                <SideBtn icon="x" color="#FF6B8B" borderColor={theme.border} onPress={() => setModeSafe('read')} />
+                <View style={styles.sidebarDivider} />
+                <View style={{ gap: 8 }}>
+                  <SideBtnSmall icon="eraser" isMaterial={true} borderColor={theme.border} theme={theme} highlight={isEraser} highlightColor="#FF6B8B"
+                    onPress={() => { setIsEraser(e => !e); setIsHighlighter(false); setActiveDrawTool(null); }} />
+                  <SideBtnSmall icon="rotate-ccw" borderColor={theme.border} theme={theme} onPress={undoDraw} />
+                  <SideBtnSmall icon="rotate-cw" borderColor={theme.border} theme={theme} onPress={redoDraw} />
+                  <SideBtnSmall icon="trash-2" borderColor={theme.border} theme={theme} iconColor="#FF3B30" onPress={() => clearInk('highlight')} />
+                </View>
+              </View>
+            )}
+
+            {/* ── COMMENT mode ── */}
+            {mode === 'comment' && (
+              <SideBtn icon="check" color="#FF9500" borderColor={theme.border} onPress={() => setModeSafe('read')} />
+            )}
+          </Animated.View>
+        )}
       </View>
 
-      {/* ── TOP BAR ───────────────────────────────────────────────── */}
-      <Animated.View style={[styles.topBar, { paddingTop: Math.max(insets.top, 10), backgroundColor: isReadingPomoActive ? (readingPomoMode === 'break' ? '#4ECDC4' : theme.primary) : theme.primary }, topBarStyle]}>
-        <View style={styles.iconBtnWrapper}>
-          <View style={[styles.iconBtnShadow, { backgroundColor: theme.border }]} />
-          <Pressable 
-            style={({ pressed }) => [styles.iconBtn, { backgroundColor: theme.primary, borderColor: theme.border, opacity: isReadingPomoActive ? 0.5 : 1 }, pressed && styles.pressed]} 
-            onPress={() => {
-              if (isReadingPomoActive) {
-                setNeoAlertState({ title: 'Focus Lock', message: 'You are in a focus session. Finish it before leaving!' });
-                return;
-              }
-              onClose();
-            }}
+      {/* ── LANDSCAPE LEFT RAIL (minimized, icons-only) ───────────── */}
+      {isLandscape && isToolbarsVisible && mode === 'read' && (
+        <View style={{ position: 'absolute', left: 10, top: 0, bottom: 0, justifyContent: 'center', gap: 10, zIndex: 40 }}>
+          <Pressable
+            onPress={() => setIsPomodoroModalOpen(true)}
+            accessibilityLabel="Pomodoro Timer"
+            style={({ pressed }) => [{ width: 42, height: 42, borderRadius: 12, borderWidth: 2.5, borderBottomWidth: 4, borderRightWidth: 4, borderColor: theme.border, backgroundColor: '#FFD580', alignItems: 'center', justifyContent: 'center' }, pressed && styles.pressed]}
           >
-            <Feather name="arrow-left" size={24} color={theme.text} />
+            <Feather name="clock" size={18} color={theme.text} />
+          </Pressable>
+
+          <Pressable
+            onPress={async () => {
+              try {
+                const candidateKeys = [
+                  `flashcards_${fileHash}_${questionType}`,
+                  `flashcards_${fileHash}`,
+                  `flashcards_${fileHash}_mcq`,
+                  `flashcards_${fileHash}_identification`,
+                  `flashcards_${fileHash}_fill_blank`,
+                  `flashcards_${fileHash}_mixed`,
+                ];
+                for (const key of candidateKeys) {
+                  const existing = await AsyncStorage.getItem(key);
+                  if (existing) {
+                    const parsed = JSON.parse(existing);
+                    if (Array.isArray(parsed) && parsed.length > 0) {
+                      setSessionFlashcards(parsed);
+                      setIsCachedModalOpen(true);
+                      return;
+                    }
+                  }
+                }
+                setNeoAlertState({ title: 'Offline Flashcards', message: 'No offline flashcards found! Please generate some using AI first.' });
+              } catch {
+                setNeoAlertState({ title: 'Error', message: 'Failed to load offline flashcards.' });
+              }
+            }}
+            accessibilityLabel="Offline Decks"
+            style={({ pressed }) => [{ width: 42, height: 42, borderRadius: 12, borderWidth: 2.5, borderBottomWidth: 4, borderRightWidth: 4, borderColor: theme.border, backgroundColor: '#4ECDC4', alignItems: 'center', justifyContent: 'center' }, pressed && styles.pressed]}
+          >
+            <Feather name="layers" size={18} color={theme.text} />
+          </Pressable>
+
+          <Pressable
+            onPress={() => setIsAIModalOpen(true)}
+            accessibilityLabel="Generate Flashcards"
+            style={({ pressed }) => [{ width: 42, height: 42, borderRadius: 12, borderWidth: 2.5, borderBottomWidth: 4, borderRightWidth: 4, borderColor: theme.border, backgroundColor: '#FFE9A6', alignItems: 'center', justifyContent: 'center' }, pressed && styles.pressed]}
+          >
+            <Feather name="zap" size={18} color={theme.text} />
           </Pressable>
         </View>
-
-        <Text style={[styles.headerTitle, { color: isReadingPomoActive && readingPomoMode !== 'focus' ? '#FFF' : theme.text }]} numberOfLines={1}>
-          {isReadingPomoActive 
-            ? (readingPomoMode === 'focus' ? `FOCUS - ${formatPomoTime(readingPomoTimeLeft)}` : `BREAK - ${formatPomoTime(readingPomoTimeLeft)}`) 
-            : (activeFile?.name || 'Reviewer')}
-        </Text>
-
-        {/* Mode badge */}
-        {!isReadingPomoActive && (
-          <View style={[styles.modeBadge, { backgroundColor: mode === 'edit' ? '#FFE9A6' : mode === 'draw' ? '#FF6B8B' : mode === 'highlight' ? '#FFCC00' : mode === 'comment' ? '#FF9500' : theme.primary, borderColor: theme.border }]}>
-            <Text style={{ fontSize: 11, fontWeight: '900', color: theme.text }}>
-              {mode === 'edit' ? 'EDIT' : mode === 'draw' ? 'DRAW' : mode === 'highlight' ? 'HLGHT' : mode === 'comment' ? 'NOTE' : 'READ'}
-            </Text>
-          </View>
-        )}
-
-        <View style={{ flexDirection: 'row', gap: 12 }}>
-          {viewerUrl && (
-            <View style={styles.iconBtnWrapper}>
-              <View style={[styles.iconBtnShadow, { backgroundColor: theme.border }]} />
-              <Pressable 
-                style={({ pressed }) => [styles.iconBtn, { backgroundColor: viewMode === 'extracted' ? '#4ECDC4' : theme.primary, borderColor: theme.border }, pressed && styles.pressed]} 
-                onPress={extractDocument}>
-                <Feather name={viewMode === 'extracted' ? 'file-text' : 'type'} size={20} color={viewMode === 'extracted' ? '#FFF' : theme.text} />
-              </Pressable>
-            </View>
-          )}
-
-          <View style={styles.iconBtnWrapper}>
-            <View style={[styles.iconBtnShadow, { backgroundColor: theme.border }]} />
-            <Pressable style={({ pressed }) => [styles.iconBtn, { backgroundColor: theme.primary, borderColor: theme.border }, pressed && styles.pressed]} onPress={toggleToolbars}>
-              <Feather name={isToolbarsVisible ? 'maximize' : 'minimize'} size={20} color={theme.text} />
-            </Pressable>
-          </View>
-        </View>
-      </Animated.View>
-
-      {/* ── RIGHT SIDEBAR ─────────────────────────────────────────── */}
-      {isToolbarsVisible && (
-        <Animated.View style={[styles.rightSidebar, { top: insets.top + 80 }, rightBarStyle]}>
-
-          {/* ── READ mode: Mode switchers ── */}
-          {mode === 'read' && (
-            <>
-              <SideBtn icon="camera" color="#4ECDC4" borderColor={theme.border} onPress={handleOCR} />
-              <SideBtn icon="edit-2" color="#FFE9A6" borderColor={theme.border} onPress={() => { setIsEditMode(true); setModeSafe('edit'); }} />
-              <SideBtn icon="pen-tool" color="#FFB3C1" borderColor={theme.border} onPress={() => setModeSafe('draw')} />
-              <SideBtn icon="marker" color="#FFCC00" borderColor={theme.border} isMaterial={true} onPress={() => setModeSafe('highlight')} />
-              <SideBtn icon="message-circle" color="#FFD580" borderColor={theme.border} onPress={() => setModeSafe('comment')} />
-              <SideBtn icon={isSpeaking ? 'square' : 'volume-2'} color={isSpeaking ? '#FF6B8B' : '#B8E986'} borderColor={theme.border} onPress={toggleSpeech} />
-            </>
-          )}
-
-          {/* ── EDIT mode: formatting tools ── */}
-          {mode === 'edit' && (
-            <>
-              {/* Done / exit edit */}
-              <SideBtn icon="check" color="#B8E986" borderColor={theme.border} onPress={toggleEditMode} />
-              <View style={styles.sidebarDivider} />
-              {EDIT_ACTIONS.map(({ action, icon }) => (
-                <SideBtnSmall key={action} icon={icon} borderColor={theme.border} theme={theme}
-                  onPress={() => richText.current?.sendAction(action, 'result')} />
-              ))}
-            </>
-          )}
-
-          {/* ── DRAW mode: draw tools ── */}
-          {mode === 'draw' && (
-            <View style={{ alignItems: 'center' }}>
-              <SideBtn icon="x" color="#FF3B30" borderColor={theme.border} onPress={() => { setModeSafe('read'); setIsEraser(false); setIsHighlighter(false); setActiveDrawTool(null); }} />
-              <View style={styles.sidebarDivider} />
-              
-              {/* Color Picker Toggle */}
-              <View style={{ position: 'relative' }}>
-                <Pressable onPress={() => setActiveDrawTool(a => a === 'color' ? null : 'color')}
-                  style={[styles.colorDot, { backgroundColor: drawColor, borderColor: theme.border, borderWidth: 2.5, marginVertical: 4 }]} />
-                
-                {/* Horizontal Sub-menu for Colors */}
-                {activeDrawTool === 'color' && (
-                  <View style={[styles.drawSubMenu, { backgroundColor: theme.primary, borderColor: theme.border, right: 45, top: 0, width: 150, flexWrap: 'wrap', flexDirection: 'row', gap: 6 }]}>
-                    {DRAW_COLORS.map(c => (
-                      <Pressable key={c} onPress={() => { setDrawColor(c); setIsEraser(false); setActiveDrawTool(null); }}
-                        style={[styles.colorDot, { width: 24, height: 24, backgroundColor: c, borderColor: drawColor === c ? '#000' : '#CCC', borderWidth: drawColor === c ? 2 : 1 }]} />
-                    ))}
-                  </View>
-                )}
-              </View>
-
-              {/* Stroke Size Toggle */}
-              <View style={{ position: 'relative' }}>
-                <Pressable onPress={() => setActiveDrawTool(a => a === 'size' ? null : 'size')}
-                  style={[styles.sizeBtn, { backgroundColor: '#FFF', borderColor: theme.border, marginVertical: 4 }]}>
-                  <Text style={{ fontSize: 11, fontWeight: '900', color: theme.text }}>
-                    {STROKE_SIZES.find(s => s.value === drawSize)?.label || 'M'}
-                  </Text>
-                </Pressable>
-                
-                {activeDrawTool === 'size' && (
-                  <View style={[styles.drawSubMenu, { backgroundColor: theme.primary, borderColor: theme.border, right: 45, top: 0 }]}>
-                    {STROKE_SIZES.map(({ label, value }) => (
-                      <Pressable key={label} onPress={() => { setDrawSize(value); setActiveDrawTool(null); }}
-                        style={[styles.sizeBtn, { backgroundColor: drawSize === value ? theme.text : '#FFF', borderColor: theme.border }]}>
-                        <Text style={{ fontSize: 11, fontWeight: '900', color: drawSize === value ? theme.primary : theme.text }}>{label}</Text>
-                      </Pressable>
-                    ))}
-                  </View>
-                )}
-              </View>
-
-              {/* Opacity Toggle */}
-              <View style={{ position: 'relative' }}>
-                <Pressable onPress={() => setActiveDrawTool(a => a === 'opacity' ? null : 'opacity')}
-                  style={[styles.sizeBtn, { backgroundColor: '#FFF', borderColor: theme.border, marginVertical: 4 }]}>
-                  <Text style={{ fontSize: 9, fontWeight: '900', color: theme.text }}>
-                    {drawOpacity === 1.0 ? '●●●' : drawOpacity === 0.6 ? '●●○' : '●○○'}
-                  </Text>
-                </Pressable>
-
-                {activeDrawTool === 'opacity' && (
-                  <View style={[styles.drawSubMenu, { backgroundColor: theme.primary, borderColor: theme.border, right: 45, top: 0 }]}>
-                    {([1.0, 0.6, 0.3] as const).map(op => (
-                      <Pressable key={op} onPress={() => { setDrawOpacity(op); setActiveDrawTool(null); }}
-                        style={[styles.sizeBtn, { backgroundColor: drawOpacity === op ? theme.text : '#FFF', borderColor: theme.border }]}>
-                        <Text style={{ fontSize: 9, fontWeight: '900', color: drawOpacity === op ? theme.primary : theme.text }}>
-                          {op === 1.0 ? '●●●' : op === 0.6 ? '●●○' : '●○○'}
-                        </Text>
-                      </Pressable>
-                    ))}
-                  </View>
-                )}
-              </View>
-
-              <View style={styles.sidebarDivider} />
-              <View style={{ gap: 8 }}>
-                <SideBtnSmall icon="eraser" isMaterial={true} borderColor={theme.border} theme={theme} highlight={isEraser} highlightColor="#FF6B8B"
-                  onPress={() => { setIsEraser(e => !e); setIsHighlighter(false); setActiveDrawTool(null); }} />
-                <SideBtnSmall icon="highlighter" isMaterial={true} borderColor={theme.border} theme={theme} highlight={isHighlighter} highlightColor="#FFCC00"
-                  onPress={() => { setIsHighlighter(e => !e); setIsEraser(false); setActiveDrawTool(null); }} />
-                <SideBtnSmall icon="rotate-ccw" borderColor={theme.border} theme={theme} onPress={undoDraw} />
-                <SideBtnSmall icon="rotate-cw" borderColor={theme.border} theme={theme} onPress={redoDraw} />
-                <SideBtnSmall icon="trash-2" borderColor={theme.border} theme={theme} iconColor="#FF3B30" onPress={clearDraw} />
-              </View>
-            </View>
-          )}
-
-          {/* ── HIGHLIGHT mode: highlight tools ── */}
-          {mode === 'highlight' && (
-            <View style={{ alignItems: 'center' }}>
-              <SideBtn icon="x" color="#FF6B8B" borderColor={theme.border} onPress={() => setModeSafe('read')} />
-              <View style={styles.sidebarDivider} />
-              <View style={{ gap: 8 }}>
-                <SideBtnSmall icon="eraser" isMaterial={true} borderColor={theme.border} theme={theme} highlight={isEraser} highlightColor="#FF6B8B"
-                  onPress={() => { setIsEraser(e => !e); setIsHighlighter(false); setActiveDrawTool(null); }} />
-                <SideBtnSmall icon="rotate-ccw" borderColor={theme.border} theme={theme} onPress={undoDraw} />
-                <SideBtnSmall icon="rotate-cw" borderColor={theme.border} theme={theme} onPress={redoDraw} />
-                <SideBtnSmall icon="trash-2" borderColor={theme.border} theme={theme} iconColor="#FF3B30" onPress={clearDraw} />
-              </View>
-            </View>
-          )}
-
-          {/* ── COMMENT mode ── */}
-          {mode === 'comment' && (
-            <SideBtn icon="check" color="#FF9500" borderColor={theme.border} onPress={() => setModeSafe('read')} />
-          )}
-        </Animated.View>
       )}
 
-      {/* ── BOTTOM BAR: read mode only ──────────────────────────── */}
-      {mode === 'read' && (
-        <Animated.View style={[styles.bottomToolbar, { paddingBottom: Math.max(insets.bottom, 20) }, bottomBarStyle]}>
+      {/* ── BOTTOM BAR: portrait read mode only ───────────────────── */}
+      {!isLandscape && isToolbarsVisible && mode === 'read' && (
+        <View style={[styles.bottomToolbar, { paddingBottom: Platform.OS === 'android' ? 1 : Math.max(insets.bottom, 6) }]}>
           <View style={[styles.bottomActionsRow, { gap: 10 }]}>
-            
+
             {/* Pomodoro Settings */}
             <View style={{ flex: 1, position: 'relative' }}>
-              <View style={[styles.actionBtnShadow, { backgroundColor: theme.border, borderRadius: 12, top: 4, left: 4, right: -4, bottom: -4 }]} />
+              <View style={[styles.actionBtnShadow, { backgroundColor: theme.border, borderRadius: 12, top: 3, left: 3, right: -3, bottom: -3 }]} />
               <Pressable
-                style={({ pressed }) => [styles.actionBtn, { height: 55, backgroundColor: '#FFD580', borderColor: theme.border, borderRadius: 12 }, pressed && styles.pressed]}
+                style={({ pressed }) => [styles.actionBtn, { height: 46, flexDirection: 'row', backgroundColor: '#FFD580', borderColor: theme.border, borderRadius: 12, gap: 6 }, pressed && styles.pressed]}
                 onPress={() => setIsPomodoroModalOpen(true)}
               >
-                <Feather name="clock" size={24} color={theme.text} />
+                <Feather name="clock" size={18} color={theme.text} />
+                <Text style={{ fontWeight: '900', fontSize: 13, color: theme.text }}>Timer</Text>
               </Pressable>
             </View>
 
             {/* Cached Flashcards */}
             <View style={{ flex: 1, position: 'relative' }}>
-              <View style={[styles.actionBtnShadow, { backgroundColor: theme.border, borderRadius: 12, top: 4, left: 4, right: -4, bottom: -4 }]} />
+              <View style={[styles.actionBtnShadow, { backgroundColor: theme.border, borderRadius: 12, top: 3, left: 3, right: -3, bottom: -3 }]} />
               <Pressable
-                style={({ pressed }) => [styles.actionBtn, { height: 55, backgroundColor: '#4ECDC4', borderColor: theme.border, borderRadius: 12 }, pressed && styles.pressed]}
+                style={({ pressed }) => [styles.actionBtn, { height: 46, flexDirection: 'row', backgroundColor: '#4ECDC4', borderColor: theme.border, borderRadius: 12, gap: 6 }, pressed && styles.pressed]}
                 onPress={async () => {
                   try {
-                    const cacheKey = `flashcards_${fileHash}`;
-                    const existing = await AsyncStorage.getItem(cacheKey);
-                    if (existing) {
-                      const parsed = JSON.parse(existing);
-                      if (parsed && parsed.length > 0) {
-                        setSessionFlashcards(parsed);
-                        setIsCachedModalOpen(true);
-                        return;
+                    const candidateKeys = [
+                      `flashcards_${fileHash}_${questionType}`,
+                      `flashcards_${fileHash}`,
+                      `flashcards_${fileHash}_mcq`,
+                      `flashcards_${fileHash}_identification`,
+                      `flashcards_${fileHash}_fill_blank`,
+                      `flashcards_${fileHash}_mixed`,
+                    ];
+                    for (const key of candidateKeys) {
+                      const existing = await AsyncStorage.getItem(key);
+                      if (existing) {
+                        const parsed = JSON.parse(existing);
+                        if (Array.isArray(parsed) && parsed.length > 0) {
+                          setSessionFlashcards(parsed);
+                          setIsCachedModalOpen(true);
+                          return;
+                        }
                       }
                     }
                     setNeoAlertState({ title: 'Offline Flashcards', message: 'No offline flashcards found! Please generate some using AI first.' });
-                  } catch(e) {
+                  } catch {
                     setNeoAlertState({ title: 'Error', message: 'Failed to load offline flashcards.' });
                   }
                 }}
               >
-                <Feather name="layers" size={24} color={theme.text} />
+                <Feather name="layers" size={18} color={theme.text} />
+                <Text style={{ fontWeight: '900', fontSize: 13, color: theme.text }}>Decks</Text>
               </Pressable>
             </View>
 
             {/* AI Flashcards */}
-            <View style={{ flex: 1.5, position: 'relative' }}>
-              <View style={[styles.actionBtnShadow, { backgroundColor: theme.border, borderRadius: 12, top: 4, left: 4, right: -4, bottom: -4 }]} />
+            <View style={{ flex: 1.35, position: 'relative' }}>
+              <View style={[styles.actionBtnShadow, { backgroundColor: theme.border, borderRadius: 12, top: 3, left: 3, right: -3, bottom: -3 }]} />
               <Pressable
-                style={({ pressed }) => [styles.actionBtn, { height: 55, flexDirection: 'row', backgroundColor: '#FFE9A6', borderColor: theme.border, borderRadius: 12 }, pressed && styles.pressed]}
+                style={({ pressed }) => [styles.actionBtn, { height: 46, flexDirection: 'row', backgroundColor: '#FFE9A6', borderColor: theme.border, borderRadius: 12, gap: 6 }, pressed && styles.pressed]}
                 onPress={() => setIsAIModalOpen(true)}
               >
-                <Feather name="zap" size={20} color={theme.text} />
-                <Text style={{ fontWeight: '900', fontSize: 16, color: theme.text, marginLeft: 6 }}>Generate</Text>
+                <Feather name="zap" size={18} color={theme.text} />
+                <Text style={{ fontWeight: '900', fontSize: 14, color: theme.text }}>Generate</Text>
               </Pressable>
             </View>
 
           </View>
-        </Animated.View>
+        </View>
       )}
 
       {/* ── Floating Comment Hint ── */}
@@ -1079,257 +1214,609 @@ export const ReviewerScreen: React.FC<ReviewerScreenProps> = ({
       )}
 
       {/* ── Cached Flashcards Setup Modal ─────────────────────────────────────────────── */}
-      <Modal visible={isCachedModalOpen} transparent animationType="slide" onRequestClose={() => setIsCachedModalOpen(false)}>
-        <View style={styles.modalOverlay}>
-          <View style={[styles.modalContent, { backgroundColor: theme.primary, maxHeight: '90%' }]}>
-            <View style={styles.modalHeader}>
-              <Text style={[styles.modalTitle, { color: theme.text }]}>Offline Flashcards</Text>
-              <Pressable onPress={() => setIsCachedModalOpen(false)}>
-                <Feather name="x" size={24} color={theme.text} />
+      {/* ── Compact Offline Flashcards Modal ─────────────────────────────── */}
+      <Modal visible={isCachedModalOpen} transparent statusBarTranslucent animationType="fade" onRequestClose={() => setIsCachedModalOpen(false)}>
+        <Pressable style={[styles.modalOverlay, isLandscape && { justifyContent: 'center', padding: 14 }]} onPress={() => setIsCachedModalOpen(false)}>
+          <View
+            style={[
+              styles.modalContent,
+              { backgroundColor: theme.primary, padding: isLandscape ? 14 : 16, maxHeight: isLandscape ? '92%' : '82%' },
+              isLandscape && { borderRadius: 20, borderBottomWidth: 4, paddingBottom: 14, maxWidth: 660, width: '94%' },
+            ]}
+            onStartShouldSetResponder={() => true}
+          >
+            <View style={[styles.modalHeader, { marginBottom: isLandscape ? 8 : 10 }]}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+                <Text style={[styles.modalTitle, { color: theme.text, fontSize: isLandscape ? 18 : 20 }]}>Offline Deck</Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#E8F8F5', borderWidth: 2, borderColor: theme.border, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3 }}>
+                  <Feather name="hard-drive" size={11} color="#000" />
+                  <Text style={{ fontSize: 11, fontWeight: '900', color: '#000' }}>Cached</Text>
+                </View>
+              </View>
+              <Pressable onPress={() => setIsCachedModalOpen(false)} style={{ padding: 4 }}>
+                <Feather name="x" size={20} color={theme.text} />
               </Pressable>
             </View>
+
             <ScrollView showsVerticalScrollIndicator={false}>
-              <Text style={[styles.modalDescription, { color: theme.text }]}>
-                Configure your offline session.
-              </Text>
+              <View key={isCachedModalOpen ? (isLandscape ? 'cache-L' : 'cache-P') : 'cache'} style={isLandscape ? { flexDirection: 'row', gap: 10, alignItems: 'flex-start' } : undefined}>
+                <View style={isLandscape ? { flex: 0.95 } : undefined}>
+                  {/* Card Style Selector for Offline Deck */}
+                  <View style={[styles.settingRow, { borderColor: theme.border, padding: 10, marginBottom: 8, flexDirection: 'column', alignItems: 'stretch' }]}>
+                    <Text style={{ fontSize: 12, fontWeight: '900', color: theme.text, marginBottom: 6 }}>Card Style</Text>
+                    <View style={{ flexDirection: 'row', gap: 6, flexWrap: isLandscape ? 'wrap' : 'nowrap' }}>
+                      {([
+                        { id: 'mcq', label: 'MCQ' },
+                        { id: 'identification', label: 'Identify' },
+                        { id: 'fill_blank', label: 'Fill Blank' },
+                        { id: 'mixed', label: 'Mixed' },
+                      ] as const).map((mode) => {
+                        const active = questionType === mode.id;
+                        return (
+                          <Pressable
+                            key={mode.id}
+                            onPress={async () => {
+                              setQuestionType(mode.id);
+                              try {
+                                if (mode.id === 'mixed') {
+                                  const allKeys = [
+                                    `flashcards_${fileHash}_mixed`,
+                                    `flashcards_${fileHash}_mcq`,
+                                    `flashcards_${fileHash}_identification`,
+                                    `flashcards_${fileHash}_fill_blank`,
+                                    `flashcards_${fileHash}`,
+                                  ];
+                                  const combined: FlashcardMCQ[] = [];
+                                  const seenQ = new Set<string>();
+                                  for (const k of allKeys) {
+                                    const raw = await AsyncStorage.getItem(k);
+                                    if (!raw) continue;
+                                    const arr = JSON.parse(raw);
+                                    if (!Array.isArray(arr)) continue;
+                                    for (const item of arr) {
+                                      const qKey = String(item?.question || '').trim().toLowerCase();
+                                      if (!qKey || seenQ.has(qKey)) continue;
+                                      seenQ.add(qKey);
+                                      combined.push(item);
+                                    }
+                                  }
+                                  if (combined.length > 0) {
+                                    setSessionFlashcards(combined);
+                                  }
+                                  return;
+                                }
+                                const styleRaw = await AsyncStorage.getItem(`flashcards_${fileHash}_${mode.id}`);
+                                if (styleRaw) {
+                                  const parsed = JSON.parse(styleRaw);
+                                  if (Array.isArray(parsed) && parsed.length > 0) {
+                                    setSessionFlashcards(parsed);
+                                  }
+                                }
+                              } catch {
+                                // Keep current cached deck and play in selected studyMode
+                              }
+                            }}
+                            style={({ pressed }) => [
+                              {
+                                flex: 1,
+                                minWidth: isLandscape ? '45%' : 0,
+                                paddingVertical: 7,
+                                borderRadius: 8,
+                                borderWidth: 2,
+                                borderColor: theme.border,
+                                backgroundColor: active ? '#B19BFF' : '#FFF',
+                                alignItems: 'center',
+                              },
+                              pressed && styles.pressed,
+                            ]}
+                          >
+                            <Text style={{ fontSize: 12, fontWeight: active ? '900' : '700', color: '#000' }}>
+                              {mode.label}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
 
-              <View style={[styles.settingRow, { borderColor: theme.border, padding: 15 }]}>
-                <View style={{ flex: 1, paddingRight: 10 }}>
-                  <Text style={[styles.settingTitle, { color: theme.text }]}>Card Timer (sec)</Text>
-                  <Text style={[styles.settingSub, { color: theme.textSecondary }]}>Auto-advance flashcards. 0 to disable.</Text>
+                  <Pressable
+                    onPress={() => setFcSkipEnabled((v) => !v)}
+                    style={[styles.settingRow, { borderColor: theme.border, paddingHorizontal: 10, paddingVertical: 7, marginBottom: isLandscape ? 0 : 8, backgroundColor: fcSkipEnabled ? '#FFF8DC' : '#FFF' }]}
+                  >
+                    <Feather name="skip-forward" size={15} color="#000" style={{ marginRight: 8 }} />
+                    <Text style={{ flex: 1, fontSize: 12, fontWeight: '800', color: '#000' }}>Allow Skipping</Text>
+                    <Switch value={fcSkipEnabled} onValueChange={setFcSkipEnabled} trackColor={{ false: '#d1d1d1', true: '#FFD166' }} thumbColor="#000" />
+                  </Pressable>
                 </View>
-                <TextInput 
-                  value={fcTimerSecs} onChangeText={setFcTimerSecs} 
-                  keyboardType="number-pad"
-                  style={{ borderWidth: 2, borderColor: theme.border, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8, fontSize: 18, fontWeight: '800', width: 60, textAlign: 'center', backgroundColor: '#FFF' }}
-                />
-              </View>
 
-              <View style={[styles.settingRow, { borderColor: theme.border, padding: 15 }]}>
-                <View style={{ flex: 1, paddingRight: 10 }}>
-                  <Text style={[styles.settingTitle, { color: theme.text }]}>Session Timer (min)</Text>
-                  <Text style={[styles.settingSub, { color: theme.textSecondary }]}>Timer for entire session. 0 to disable.</Text>
+                <View style={isLandscape ? { flex: 1.1 } : undefined}>
+                  {/* Combined Card & Session Timers */}
+                  <View style={[styles.settingRow, { borderColor: theme.border, padding: 10, marginBottom: 8, flexDirection: 'column', alignItems: 'stretch' }]}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 5 }}>
+                      <Text style={{ fontSize: 12, fontWeight: '900', color: theme.text }}>Card Timer</Text>
+                      <Text style={{ fontSize: 11, fontWeight: '900', color: theme.textSecondary }}>
+                        {fcTimerSecs === '0' || !fcTimerSecs ? 'Off' : `${fcTimerSecs}s`}
+                      </Text>
+                    </View>
+                    <View style={{ flexDirection: 'row', gap: 5, marginBottom: 8 }}>
+                      {['0', '10', '20', '30', '60'].map((sec) => {
+                        const active = fcTimerSecs === sec;
+                        return (
+                          <Pressable
+                            key={sec}
+                            onPress={() => setFcTimerSecs(sec)}
+                            style={({ pressed }) => [
+                              {
+                                flex: 1,
+                                paddingVertical: 5,
+                                borderRadius: 8,
+                                borderWidth: 2,
+                                borderColor: theme.border,
+                                backgroundColor: active ? '#FFD166' : '#FFF',
+                                alignItems: 'center',
+                              },
+                              pressed && styles.pressed,
+                            ]}
+                          >
+                            <Text style={{ fontSize: 11, fontWeight: active ? '900' : '700', color: '#000' }}>
+                              {sec === '0' ? 'Off' : `${sec}s`}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+
+                    <View style={{ height: 1.5, backgroundColor: theme.border, opacity: 0.18, marginBottom: 6 }} />
+
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 5 }}>
+                      <Text style={{ fontSize: 12, fontWeight: '900', color: theme.text }}>Session Timer</Text>
+                      <Text style={{ fontSize: 11, fontWeight: '900', color: theme.textSecondary }}>
+                        {fcSessionTimerMins === '0' || !fcSessionTimerMins ? 'Off' : `${fcSessionTimerMins}m`}
+                      </Text>
+                    </View>
+                    <View style={{ flexDirection: 'row', gap: 5 }}>
+                      {['0', '5', '10', '15', '30'].map((mins) => {
+                        const active = fcSessionTimerMins === mins;
+                        return (
+                          <Pressable
+                            key={mins}
+                            onPress={() => setFcSessionTimerMins(mins)}
+                            style={({ pressed }) => [
+                              {
+                                flex: 1,
+                                paddingVertical: 5,
+                                borderRadius: 8,
+                                borderWidth: 2,
+                                borderColor: theme.border,
+                                backgroundColor: active ? '#4ECDC4' : '#FFF',
+                                alignItems: 'center',
+                              },
+                              pressed && styles.pressed,
+                            ]}
+                          >
+                            <Text style={{ fontSize: 11, fontWeight: active ? '900' : '700', color: '#000' }}>
+                              {mins === '0' ? 'Off' : `${mins}m`}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
+
+                  <View style={[styles.actionBtnWrapper, { marginTop: 2 }]}>
+                    <View style={[styles.actionBtnShadow, { backgroundColor: theme.border }]} />
+                    <Pressable
+                      style={({ pressed }) => [styles.actionBtn, { backgroundColor: '#B8E986', borderColor: theme.border, paddingVertical: isLandscape ? 11 : 14 }, pressed && styles.pressed]}
+                      onPress={() => {
+                        setIsCachedModalOpen(false);
+                        setIsSessionActive(true);
+                      }}
+                    >
+                      <Text style={[styles.actionBtnText, { color: theme.text }]}>Start Session</Text>
+                    </Pressable>
+                  </View>
                 </View>
-                <TextInput 
-                  value={fcSessionTimerMins} onChangeText={setFcSessionTimerMins} 
-                  keyboardType="number-pad"
-                  style={{ borderWidth: 2, borderColor: theme.border, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8, fontSize: 18, fontWeight: '800', width: 60, textAlign: 'center', backgroundColor: '#FFF' }}
-                />
               </View>
+            </ScrollView>
+          </View>
+        </Pressable>
+      </Modal>
 
-              <View style={[styles.settingRow, { borderColor: theme.border, padding: 15 }]}>
-                <View style={{ flex: 1, paddingRight: 10 }}>
-                  <Text style={[styles.settingTitle, { color: theme.text }]}>Allow Skipping</Text>
-                  <Text style={[styles.settingSub, { color: theme.textSecondary }]}>Skipped cards repeat at the end.</Text>
-                </View>
-                <Switch value={fcSkipEnabled} onValueChange={setFcSkipEnabled} trackColor={{ false: '#d1d1d1', true: theme.text }} thumbColor={fcSkipEnabled ? '#FFE9A6' : '#f4f3f4'} />
-              </View>
-
-              <View style={[styles.actionBtnWrapper, { marginTop: 10 }]}>
-                <View style={[styles.actionBtnShadow, { backgroundColor: theme.border }]} />
-                <Pressable
-                  style={({ pressed }) => [styles.actionBtn, { backgroundColor: '#B8E986', borderColor: theme.border }, pressed && styles.pressed]}
-                  onPress={() => {
-                    setIsCachedModalOpen(false);
-                    setIsSessionActive(true);
-                  }}
-                >
-                  <Text style={[styles.actionBtnText, { color: theme.text }]}>
-                    Start Session
+      {/* ── Compact Study Setup Modal ─────────────────────────────────────── */}
+      <Modal visible={isAIModalOpen} transparent statusBarTranslucent animationType="fade" onRequestClose={() => setIsAIModalOpen(false)}>
+        <Pressable style={[styles.modalOverlay, isLandscape && { justifyContent: 'center', padding: 14 }]} onPress={() => setIsAIModalOpen(false)}>
+          <View
+            style={[
+              styles.modalContent,
+              { backgroundColor: theme.primary, padding: isLandscape ? 14 : 16, maxHeight: isLandscape ? '92%' : '86%' },
+              isLandscape && { borderRadius: 20, borderBottomWidth: 4, paddingBottom: 14, maxWidth: 660, width: '94%' },
+            ]}
+            onStartShouldSetResponder={() => true}
+          >
+            <View style={[styles.modalHeader, { marginBottom: isLandscape ? 8 : 10 }]}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+                <Text style={[styles.modalTitle, { color: theme.text, fontSize: isLandscape ? 18 : 20 }]}>Study Session</Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: apiKeys.length > 0 ? '#FFE9A6' : '#E8F8F5', borderWidth: 2, borderColor: theme.border, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3 }}>
+                  <Feather name={apiKeys.length > 0 ? 'key' : 'zap'} size={12} color="#000" />
+                  <Text style={{ fontSize: 11, fontWeight: '900', color: '#000' }}>
+                    {apiKeys.length > 0
+                      ? `BYOK · $0.00`
+                      : `Est. ${formatDollars(
+                        estimateGenerationCostCents(
+                          (fileContent || '').length || 6000,
+                          includeImages && activeFile.name.toLowerCase().endsWith('.pdf')
+                        )
+                      )}`}
                   </Text>
-                </Pressable>
+                </View>
               </View>
-              <View style={{ height: 20 }} />
-            </ScrollView>
-          </View>
-        </View>
-      </Modal>
-
-      {/* ── Study Setup Modal ─────────────────────────────────────────────── */}
-      <Modal visible={isAIModalOpen} transparent animationType="slide" onRequestClose={() => setIsAIModalOpen(false)}>
-        <View style={styles.modalOverlay}>
-          <View style={[styles.modalContent, { backgroundColor: theme.primary, maxHeight: '90%' }]}>
-            <View style={styles.modalHeader}>
-              <Text style={[styles.modalTitle, { color: theme.text }]}>Study Session</Text>
-              <Pressable onPress={() => setIsAIModalOpen(false)}>
-                <Feather name="x" size={24} color={theme.text} />
+              <Pressable onPress={() => setIsAIModalOpen(false)} style={{ padding: 4 }}>
+                <Feather name="x" size={20} color={theme.text} />
               </Pressable>
             </View>
+
             <ScrollView showsVerticalScrollIndicator={false}>
-              <Text style={[styles.modalDescription, { color: theme.text }]}>
-                Configure your flashcards.
-              </Text>
+              <View key={isCachedModalOpen ? (isLandscape ? 'cache-L' : 'cache-P') : 'cache'} style={isLandscape ? { flexDirection: 'row', gap: 10, alignItems: 'flex-start' } : undefined}>
+                <View style={isLandscape ? { flex: 0.95 } : undefined}>
+                  {/* Card Style Selector */}
+                  <View style={[styles.settingRow, { borderColor: theme.border, padding: 10, marginBottom: 8, flexDirection: 'column', alignItems: 'stretch' }]}>
+                    <Text style={{ fontSize: 12, fontWeight: '900', color: theme.text, marginBottom: 6 }}>Card Style</Text>
+                    <View style={{ flexDirection: 'row', gap: 6, flexWrap: isLandscape ? 'wrap' : 'nowrap' }}>
+                      {([
+                        { id: 'mcq', label: 'MCQ' },
+                        { id: 'identification', label: 'Identify' },
+                        { id: 'fill_blank', label: 'Fill Blank' },
+                        { id: 'mixed', label: 'Mixed' },
+                      ] as const).map((mode) => {
+                        const active = questionType === mode.id;
+                        return (
+                          <Pressable
+                            key={mode.id}
+                            onPress={() => setQuestionType(mode.id)}
+                            style={({ pressed }) => [
+                              {
+                                flex: 1,
+                                minWidth: isLandscape ? '45%' : 0,
+                                paddingVertical: 7,
+                                borderRadius: 8,
+                                borderWidth: 2,
+                                borderColor: theme.border,
+                                backgroundColor: active ? '#B19BFF' : '#FFF',
+                                alignItems: 'center',
+                              },
+                              pressed && styles.pressed,
+                            ]}
+                          >
+                            <Text style={{ fontSize: 12, fontWeight: active ? '900' : '700', color: '#000' }}>
+                              {mode.label}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
 
-              <View style={[styles.settingRow, { borderColor: theme.border, padding: 15 }]}>
-                <View style={{ flex: 1, paddingRight: 10 }}>
-                  <Text style={[styles.settingTitle, { color: theme.text }]}>Extract Images (Vision AI)</Text>
-                  <Text style={[styles.settingSub, { color: theme.textSecondary }]}>Reads diagrams/pictures. Uses more credits.</Text>
-                </View>
-                <Switch value={includeImages} onValueChange={setIncludeImages} trackColor={{ false: '#d1d1d1', true: theme.text }} thumbColor={includeImages ? '#FFE9A6' : '#f4f3f4'} />
-              </View>
-              
-              <View style={[styles.settingRow, { borderColor: theme.border, padding: 15 }]}>
-                <View style={{ flex: 1, paddingRight: 10 }}>
-                  <Text style={[styles.settingTitle, { color: theme.text }]}>Card Timer (sec)</Text>
-                  <Text style={[styles.settingSub, { color: theme.textSecondary }]}>Auto-advance flashcards. 0 to disable.</Text>
-                </View>
-                <TextInput 
-                  value={fcTimerSecs} onChangeText={setFcTimerSecs} 
-                  keyboardType="number-pad"
-                  style={{ borderWidth: 2, borderColor: theme.border, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8, fontSize: 18, fontWeight: '800', width: 60, textAlign: 'center', backgroundColor: '#FFF' }}
-                />
-              </View>
+                  {/* 2-Column Toggles: Vision AI & Allow Skip */}
+                  <View style={{ flexDirection: 'row', gap: 8, marginBottom: isLandscape ? 0 : 10 }}>
+                    <Pressable
+                      onPress={() => setIncludeImages((v) => !v)}
+                      style={[
+                        styles.settingRow,
+                        { flex: 1, borderColor: theme.border, paddingHorizontal: 8, paddingVertical: 6, marginBottom: 0, backgroundColor: includeImages ? '#E8F8F5' : '#FFF' },
+                      ]}
+                    >
+                      <Feather name="image" size={14} color="#000" style={{ marginRight: 5 }} />
+                      <Text style={{ flex: 1, fontSize: 11, fontWeight: '800', color: '#000' }} numberOfLines={1}>Vision AI</Text>
+                      <Switch value={includeImages} onValueChange={setIncludeImages} trackColor={{ false: '#d1d1d1', true: '#4ECDC4' }} thumbColor="#000" />
+                    </Pressable>
 
-              <View style={[styles.settingRow, { borderColor: theme.border, padding: 15 }]}>
-                <View style={{ flex: 1, paddingRight: 10 }}>
-                  <Text style={[styles.settingTitle, { color: theme.text }]}>Session Timer (min)</Text>
-                  <Text style={[styles.settingSub, { color: theme.textSecondary }]}>Timer for entire session. 0 to disable.</Text>
+                    <Pressable
+                      onPress={() => setFcSkipEnabled((v) => !v)}
+                      style={[
+                        styles.settingRow,
+                        { flex: 1, borderColor: theme.border, paddingHorizontal: 8, paddingVertical: 6, marginBottom: 0, backgroundColor: fcSkipEnabled ? '#FFF8DC' : '#FFF' },
+                      ]}
+                    >
+                      <Feather name="skip-forward" size={14} color="#000" style={{ marginRight: 5 }} />
+                      <Text style={{ flex: 1, fontSize: 11, fontWeight: '800', color: '#000' }} numberOfLines={1}>Skip</Text>
+                      <Switch value={fcSkipEnabled} onValueChange={setFcSkipEnabled} trackColor={{ false: '#d1d1d1', true: '#FFD166' }} thumbColor="#000" />
+                    </Pressable>
+                  </View>
                 </View>
-                <TextInput 
-                  value={fcSessionTimerMins} onChangeText={setFcSessionTimerMins} 
-                  keyboardType="number-pad"
-                  style={{ borderWidth: 2, borderColor: theme.border, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8, fontSize: 18, fontWeight: '800', width: 60, textAlign: 'center', backgroundColor: '#FFF' }}
-                />
-              </View>
 
-              <View style={[styles.settingRow, { borderColor: theme.border, padding: 15 }]}>
-                <View style={{ flex: 1, paddingRight: 10 }}>
-                  <Text style={[styles.settingTitle, { color: theme.text }]}>Allow Skipping</Text>
-                  <Text style={[styles.settingSub, { color: theme.textSecondary }]}>Skipped cards repeat at the end.</Text>
+                <View style={isLandscape ? { flex: 1.1 } : undefined}>
+                  {/* Combined Card & Session Timers */}
+                  <View style={[styles.settingRow, { borderColor: theme.border, padding: 10, marginBottom: 8, flexDirection: 'column', alignItems: 'stretch' }]}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 5 }}>
+                      <Text style={{ fontSize: 12, fontWeight: '900', color: theme.text }}>Card Timer</Text>
+                      <Text style={{ fontSize: 11, fontWeight: '900', color: theme.textSecondary }}>
+                        {fcTimerSecs === '0' || !fcTimerSecs ? 'Off' : `${fcTimerSecs}s`}
+                      </Text>
+                    </View>
+                    <View style={{ flexDirection: 'row', gap: 5, marginBottom: 8 }}>
+                      {['0', '10', '20', '30', '60'].map((sec) => {
+                        const active = fcTimerSecs === sec;
+                        return (
+                          <Pressable
+                            key={sec}
+                            onPress={() => setFcTimerSecs(sec)}
+                            style={({ pressed }) => [
+                              {
+                                flex: 1,
+                                paddingVertical: 5,
+                                borderRadius: 8,
+                                borderWidth: 2,
+                                borderColor: theme.border,
+                                backgroundColor: active ? '#FFD166' : '#FFF',
+                                alignItems: 'center',
+                              },
+                              pressed && styles.pressed,
+                            ]}
+                          >
+                            <Text style={{ fontSize: 11, fontWeight: active ? '900' : '700', color: '#000' }}>
+                              {sec === '0' ? 'Off' : `${sec}s`}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+
+                    <View style={{ height: 1.5, backgroundColor: theme.border, opacity: 0.18, marginBottom: 6 }} />
+
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 5 }}>
+                      <Text style={{ fontSize: 12, fontWeight: '900', color: theme.text }}>Session Timer</Text>
+                      <Text style={{ fontSize: 11, fontWeight: '900', color: theme.textSecondary }}>
+                        {fcSessionTimerMins === '0' || !fcSessionTimerMins ? 'Off' : `${fcSessionTimerMins}m`}
+                      </Text>
+                    </View>
+                    <View style={{ flexDirection: 'row', gap: 5 }}>
+                      {['0', '5', '10', '15', '30'].map((mins) => {
+                        const active = fcSessionTimerMins === mins;
+                        return (
+                          <Pressable
+                            key={mins}
+                            onPress={() => setFcSessionTimerMins(mins)}
+                            style={({ pressed }) => [
+                              {
+                                flex: 1,
+                                paddingVertical: 5,
+                                borderRadius: 8,
+                                borderWidth: 2,
+                                borderColor: theme.border,
+                                backgroundColor: active ? '#4ECDC4' : '#FFF',
+                                alignItems: 'center',
+                              },
+                              pressed && styles.pressed,
+                            ]}
+                          >
+                            <Text style={{ fontSize: 11, fontWeight: active ? '900' : '700', color: '#000' }}>
+                              {mins === '0' ? 'Off' : `${mins}m`}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
+
+                  <View style={[styles.actionBtnWrapper, { marginTop: 2 }]}>
+                    <View style={[styles.actionBtnShadow, { backgroundColor: theme.border }]} />
+                    <Pressable
+                      style={({ pressed }) => [styles.actionBtn, { flexDirection: 'row', gap: 8, backgroundColor: '#B8E986', borderColor: theme.border, paddingVertical: isLandscape ? 11 : 14 }, pressed && !isGenerating && styles.pressed, isGenerating && { opacity: 0.7 }]}
+                      disabled={isGenerating}
+                      onPress={() => triggerGeneration()}
+                    >
+                      {isGenerating ? (
+                        <ActivityIndicator size="small" color={theme.text} />
+                      ) : (
+                        <Feather name="zap" size={18} color={theme.text} />
+                      )}
+                      <Text style={[styles.actionBtnText, { color: theme.text }]}>
+                        {queueStatus ? queueStatus : isGenerating ? 'Generating Flashcards…' : 'Generate & Start'}
+                      </Text>
+                    </Pressable>
+                  </View>
                 </View>
-                <Switch value={fcSkipEnabled} onValueChange={setFcSkipEnabled} trackColor={{ false: '#d1d1d1', true: theme.text }} thumbColor={fcSkipEnabled ? '#FFE9A6' : '#f4f3f4'} />
               </View>
+            </ScrollView>
+          </View>
+        </Pressable>
+      </Modal>
 
-              <View style={[styles.actionBtnWrapper, { marginTop: 10 }]}>
-                <View style={[styles.actionBtnShadow, { backgroundColor: theme.border }]} />
-                <Pressable
-                  style={({ pressed }) => [styles.actionBtn, { backgroundColor: '#B8E986', borderColor: theme.border }, pressed && !isGenerating && styles.pressed, isGenerating && { opacity: 0.5 }]}
-                  disabled={isGenerating}
-                  onPress={() => triggerGeneration()}
-                >
-                  <Text style={[styles.actionBtnText, { color: theme.text }]}>
-                    {queueStatus ? queueStatus : isGenerating ? 'Generating…' : 'Start Session'}
+      {/* ── Compact Pomodoro Modal ────────────────────────────────────────── */}
+      <Modal visible={isPomodoroModalOpen} transparent statusBarTranslucent animationType="fade" onRequestClose={() => setIsPomodoroModalOpen(false)}>
+        <Pressable style={[styles.modalOverlay, isLandscape && { justifyContent: 'center', padding: 14 }]} onPress={() => setIsPomodoroModalOpen(false)}>
+          <View
+            style={[
+              styles.modalContent,
+              { backgroundColor: theme.primary, padding: isLandscape ? 14 : 16, maxHeight: isLandscape ? '92%' : '84%' },
+              isLandscape && { borderRadius: 20, borderBottomWidth: 4, paddingBottom: 14, maxWidth: 660, width: '94%' },
+            ]}
+            onStartShouldSetResponder={() => true}
+          >
+            <View style={[styles.modalHeader, { marginBottom: isLandscape ? 8 : 10 }]}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+                <Text style={[styles.modalTitle, { color: theme.text, fontSize: isLandscape ? 18 : 20 }]}>Pomodoro</Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: isReadingPomoActive ? '#FFD166' : '#E8F8F5', borderWidth: 2, borderColor: theme.border, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3 }}>
+                  <Feather name={isReadingPomoActive ? 'lock' : 'clock'} size={11} color="#000" />
+                  <Text style={{ fontSize: 11, fontWeight: '900', color: '#000' }}>
+                    {isReadingPomoActive
+                      ? `${readingPomoMode === 'focus' ? 'FOCUS' : 'BREAK'} · ${formatPomoTime(readingPomoTimeLeft)}`
+                      : 'Focus Lock'}
                   </Text>
-                </Pressable>
+                </View>
               </View>
-              <View style={{ height: 20 }} />
-            </ScrollView>
-          </View>
-        </View>
-      </Modal>
-
-      {/* ── Pomodoro Modal ─────────────────────────────────────────────── */}
-      <Modal visible={isPomodoroModalOpen} transparent animationType="slide" onRequestClose={() => setIsPomodoroModalOpen(false)}>
-        <View style={styles.modalOverlay}>
-          <View style={[styles.modalContent, { backgroundColor: theme.primary, maxHeight: '90%' }]}>
-            <View style={styles.modalHeader}>
-              <Text style={[styles.modalTitle, { color: theme.text }]}>Pomodoro Timer</Text>
-              <Pressable onPress={() => setIsPomodoroModalOpen(false)}>
-                <Feather name="x" size={24} color={theme.text} />
+              <Pressable onPress={() => setIsPomodoroModalOpen(false)} style={{ padding: 4 }}>
+                <Feather name="x" size={20} color={theme.text} />
               </Pressable>
             </View>
+
             <ScrollView showsVerticalScrollIndicator={false}>
-              <Text style={[styles.modalDescription, { color: theme.text }]}>
-                Set up your hardcore focus intervals.
-              </Text>
+              <View key={isCachedModalOpen ? (isLandscape ? 'cache-L' : 'cache-P') : 'cache'} style={isLandscape ? { flexDirection: 'row', gap: 10, alignItems: 'flex-start' } : undefined}>
+                <View style={isLandscape ? { flex: 0.95 } : undefined}>
+                  {/* 1-Tap Study Presets */}
+                  <View style={[styles.settingRow, { borderColor: theme.border, padding: 10, marginBottom: 8, flexDirection: 'column', alignItems: 'stretch' }]}>
+                    <Text style={{ fontSize: 12, fontWeight: '900', color: theme.text, marginBottom: 6 }}>Quick Presets</Text>
+                    <View style={{ flexDirection: 'row', gap: 6, flexWrap: isLandscape ? 'wrap' : 'nowrap' }}>
+                      {([
+                        { label: 'Sprint', focus: '15', rest: '3' },
+                        { label: 'Classic', focus: '25', rest: '5' },
+                        { label: 'Deep', focus: '45', rest: '10' },
+                        { label: 'Exam', focus: '60', rest: '15' },
+                      ] as const).map((preset) => {
+                        const active = pomoReviewMins === preset.focus && pomoRestMins === preset.rest;
+                        return (
+                          <Pressable
+                            key={preset.label}
+                            onPress={() => {
+                              setPomoReviewMins(preset.focus);
+                              setPomoRestMins(preset.rest);
+                            }}
+                            style={({ pressed }) => [
+                              {
+                                flex: 1,
+                                minWidth: isLandscape ? '45%' : 0,
+                                paddingVertical: 6,
+                                borderRadius: 8,
+                                borderWidth: 2,
+                                borderColor: theme.border,
+                                backgroundColor: active ? '#B19BFF' : '#FFF',
+                                alignItems: 'center',
+                              },
+                              pressed && styles.pressed,
+                            ]}
+                          >
+                            <Text style={{ fontSize: 12, fontWeight: '900', color: '#000' }}>{preset.label}</Text>
+                            <Text style={{ fontSize: 10, fontWeight: '700', color: '#333' }}>{preset.focus}/{preset.rest}m</Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
 
-              <View style={[styles.settingRow, { borderColor: theme.border, padding: 15 }]}>
-                <View style={{ flex: 1, paddingRight: 10 }}>
-                  <Text style={[styles.settingTitle, { color: theme.text }]}>Review Time (min)</Text>
-                  <Text style={[styles.settingSub, { color: theme.textSecondary }]}>Focus time lock.</Text>
+                  {/* Focus Lock Note */}
+                  <View style={[styles.settingRow, { borderColor: theme.border, paddingHorizontal: 10, paddingVertical: 8, marginBottom: isLandscape ? 0 : 10, backgroundColor: '#FFF8DC' }]}>
+                    <Feather name="shield" size={14} color="#000" style={{ marginRight: 8 }} />
+                    <Text style={{ flex: 1, fontSize: 11, fontWeight: '700', color: '#000' }}>
+                      Focus Lock blocks exiting until your {pomoReviewMins}m sprint finishes, then triggers a {pomoRestMins}m break.
+                    </Text>
+                  </View>
                 </View>
-                <TextInput 
-                  value={pomoReviewMins} onChangeText={setPomoReviewMins} 
-                  keyboardType="number-pad"
-                  style={{ borderWidth: 2, borderColor: theme.border, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8, fontSize: 18, fontWeight: '800', width: 60, textAlign: 'center', backgroundColor: '#FFF' }}
-                />
-              </View>
 
-              <View style={[styles.settingRow, { borderColor: theme.border, padding: 15 }]}>
-                <View style={{ flex: 1, paddingRight: 10 }}>
-                  <Text style={[styles.settingTitle, { color: theme.text }]}>Rest Time (min)</Text>
-                  <Text style={[styles.settingSub, { color: theme.textSecondary }]}>Break time unlock.</Text>
+                <View style={isLandscape ? { flex: 1.1 } : undefined}>
+                  {/* Combined Focus & Break Intervals */}
+                  <View style={[styles.settingRow, { borderColor: theme.border, padding: 10, marginBottom: 8, flexDirection: 'column', alignItems: 'stretch' }]}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 5 }}>
+                      <Text style={{ fontSize: 12, fontWeight: '900', color: theme.text }}>Focus Duration</Text>
+                      <Text style={{ fontSize: 11, fontWeight: '900', color: theme.textSecondary }}>{pomoReviewMins}m</Text>
+                    </View>
+                    <View style={{ flexDirection: 'row', gap: 5, marginBottom: 8 }}>
+                      {['15', '20', '25', '45', '60'].map((mins) => {
+                        const active = pomoReviewMins === mins;
+                        return (
+                          <Pressable
+                            key={mins}
+                            onPress={() => setPomoReviewMins(mins)}
+                            style={({ pressed }) => [
+                              {
+                                flex: 1,
+                                paddingVertical: 5,
+                                borderRadius: 8,
+                                borderWidth: 2,
+                                borderColor: theme.border,
+                                backgroundColor: active ? '#FFD166' : '#FFF',
+                                alignItems: 'center',
+                              },
+                              pressed && styles.pressed,
+                            ]}
+                          >
+                            <Text style={{ fontSize: 11, fontWeight: active ? '900' : '700', color: '#000' }}>{mins}m</Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+
+                    <View style={{ height: 1.5, backgroundColor: theme.border, opacity: 0.18, marginBottom: 6 }} />
+
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 5 }}>
+                      <Text style={{ fontSize: 12, fontWeight: '900', color: theme.text }}>Break Duration</Text>
+                      <Text style={{ fontSize: 11, fontWeight: '900', color: theme.textSecondary }}>{pomoRestMins}m</Text>
+                    </View>
+                    <View style={{ flexDirection: 'row', gap: 5 }}>
+                      {['3', '5', '10', '15'].map((mins) => {
+                        const active = pomoRestMins === mins;
+                        return (
+                          <Pressable
+                            key={mins}
+                            onPress={() => setPomoRestMins(mins)}
+                            style={({ pressed }) => [
+                              {
+                                flex: 1,
+                                paddingVertical: 5,
+                                borderRadius: 8,
+                                borderWidth: 2,
+                                borderColor: theme.border,
+                                backgroundColor: active ? '#4ECDC4' : '#FFF',
+                                alignItems: 'center',
+                              },
+                              pressed && styles.pressed,
+                            ]}
+                          >
+                            <Text style={{ fontSize: 11, fontWeight: active ? '900' : '700', color: '#000' }}>{mins}m</Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
+
+                  <View style={{ flexDirection: 'row', gap: 8 }}>
+                    {isReadingPomoActive && (
+                      <View style={[styles.actionBtnWrapper, { flex: 0.85, marginTop: 2 }]}>
+                        <View style={[styles.actionBtnShadow, { backgroundColor: theme.border }]} />
+                        <Pressable
+                          style={({ pressed }) => [styles.actionBtn, { backgroundColor: '#FF6B8B', borderColor: theme.border, paddingVertical: isLandscape ? 11 : 14 }, pressed && styles.pressed]}
+                          onPress={() => {
+                            setIsReadingPomoActive(false);
+                            setIsPomodoroModalOpen(false);
+                          }}
+                        >
+                          <Text style={[styles.actionBtnText, { color: '#000' }]}>Stop Lock</Text>
+                        </Pressable>
+                      </View>
+                    )}
+
+                    <View style={[styles.actionBtnWrapper, { flex: 1.15, marginTop: 2 }]}>
+                      <View style={[styles.actionBtnShadow, { backgroundColor: theme.border }]} />
+                      <Pressable
+                        style={({ pressed }) => [styles.actionBtn, { backgroundColor: '#4ECDC4', borderColor: theme.border, paddingVertical: isLandscape ? 11 : 14 }, pressed && styles.pressed]}
+                        onPress={() => {
+                          const mins = parseInt(pomoReviewMins, 10);
+                          if (!mins || mins <= 0) {
+                            setNeoAlertState({ title: 'Invalid Timer', message: 'Focus time must be greater than 0.' });
+                            return;
+                          }
+                          setIsReadingPomoActive(true);
+                          setReadingPomoMode('focus');
+                          setReadingPomoTimeLeft(mins * 60);
+                          setIsPomodoroModalOpen(false);
+                        }}
+                      >
+                        <Text style={[styles.actionBtnText, { color: '#000' }]}>
+                          {isReadingPomoActive ? 'Restart Lock' : 'Start Focus Lock'}
+                        </Text>
+                      </Pressable>
+                    </View>
+                  </View>
                 </View>
-                <TextInput 
-                  value={pomoRestMins} onChangeText={setPomoRestMins} 
-                  keyboardType="number-pad"
-                  style={{ borderWidth: 2, borderColor: theme.border, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8, fontSize: 18, fontWeight: '800', width: 60, textAlign: 'center', backgroundColor: '#FFF' }}
-                />
               </View>
-
-              <View style={[styles.actionBtnWrapper, { marginTop: 10 }]}>
-                <View style={[styles.actionBtnShadow, { backgroundColor: theme.border }]} />
-                <Pressable
-                  style={({ pressed }) => [styles.actionBtn, { backgroundColor: '#4ECDC4', borderColor: theme.border }, pressed && styles.pressed]}
-                  onPress={() => {
-                    const mins = parseInt(pomoReviewMins);
-                    if (!mins || mins <= 0) {
-                      setNeoAlertState({ title: 'Invalid Timer', message: 'Review time must be greater than 0.' });
-                      return;
-                    }
-                    const newEndTime = Date.now() + (mins * 60 * 1000);
-                    setIsReadingPomoActive(true);
-                    setReadingPomoMode('focus');
-                    setReadingPomoTimeLeft(mins * 60);
-                    setIsPomodoroModalOpen(false);
-                  }}
-                >
-                  <Text style={[styles.actionBtnText, { color: theme.text }]}>Start Focus Lock</Text>
-                </Pressable>
-              </View>
-              <View style={{ height: 20 }} />
             </ScrollView>
           </View>
-        </View>
-      </Modal>
-
-      {/* ── OCR Loading Overlay ─────────────────────────────────────────────── */}
-      {isOCRProcessing && (
-        <View style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, backgroundColor: 'rgba(0,0,0,0.6)', zIndex: 2000, justifyContent: 'center', alignItems: 'center' }}>
-          <View style={{ backgroundColor: theme.primary, padding: 30, borderRadius: 20, borderWidth: 4, borderColor: theme.border, alignItems: 'center' }}>
-            <Text style={{ fontSize: 40, marginBottom: 10 }}>👀</Text>
-            <Text style={{ fontSize: 18, fontWeight: '900', color: theme.text }}>Extracting Text...</Text>
-            <Text style={{ fontSize: 14, fontWeight: '500', color: theme.textSecondary, marginTop: 5 }}>Vision AI is scanning...</Text>
-          </View>
-        </View>
-      )}
-
-      {/* ── OCR Result Modal ─────────────────────────────────────────────── */}
-      <Modal visible={ocrResult !== null} transparent animationType="slide" onRequestClose={() => setOcrResult(null)}>
-        <View style={styles.modalOverlay}>
-          <View style={[styles.modalContent, { backgroundColor: theme.primary, maxHeight: '85%' }]}>
-            <View style={styles.modalHeader}>
-              <Text style={[styles.modalTitle, { color: theme.text }]}>Extracted Text</Text>
-              <Pressable onPress={() => setOcrResult(null)}>
-                <Feather name="x" size={24} color={theme.text} />
-              </Pressable>
-            </View>
-            <ScrollView showsVerticalScrollIndicator={false} style={{ borderWidth: 2, borderColor: theme.border, borderRadius: 12, padding: 15, backgroundColor: '#FFF', minHeight: 200, marginBottom: 20 }}>
-              <Text style={{ fontSize: 16, color: '#333', lineHeight: 24 }}>{ocrResult}</Text>
-            </ScrollView>
-            
-            <View style={{ flexDirection: 'row', gap: 10 }}>
-              <View style={{ flex: 1, position: 'relative' }}>
-                <View style={[styles.actionBtnShadow, { backgroundColor: theme.border }]} />
-                <Pressable
-                  style={({ pressed }) => [styles.actionBtn, { backgroundColor: '#4ECDC4', borderColor: theme.border }, pressed && styles.pressed]}
-                  onPress={async () => {
-                    await Clipboard.setStringAsync(ocrResult || '');
-                    setOcrResult(null);
-                    setNeoAlertState({ title: 'Copied!', message: 'Text copied to clipboard. You can now paste it anywhere!' });
-                  }}
-                >
-                  <Text style={[styles.actionBtnText, { color: theme.text }]}>Copy to Clipboard</Text>
-                </Pressable>
-              </View>
-            </View>
-          </View>
-        </View>
+        </Pressable>
       </Modal>
 
       <FlashcardSessionOverlay
         visible={isSessionActive}
         flashcards={sessionFlashcards}
+        studyMode={questionType}
         fcTimerSecs={parseInt(fcTimerSecs) || 0}
         fcSessionTimerMins={parseInt(fcSessionTimerMins) || 0}
         fcSkipEnabled={fcSkipEnabled}
@@ -1338,7 +1825,7 @@ export const ReviewerScreen: React.FC<ReviewerScreenProps> = ({
         onClose={() => setIsSessionActive(false)}
       />
 
-      <NeoAlert 
+      <NeoAlert
         visible={neoAlertState !== null}
         title={neoAlertState?.title || 'Alert'}
         message={neoAlertState?.message || ''}
@@ -1389,10 +1876,9 @@ const styles = StyleSheet.create({
   pressed: { transform: [{ translateX: 2 }, { translateY: 2 }] },
 
   topBar: {
-    position: 'absolute', top: 0, left: 0, right: 0,
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
-    paddingHorizontal: 20, paddingBottom: 15,
-    borderBottomWidth: 4, borderColor: '#000', zIndex: 100,
+    paddingHorizontal: 14, paddingBottom: 16,
+    borderBottomWidth: 3.5, borderColor: '#000', zIndex: 100,
   },
   headerTitle: { fontSize: 17, fontWeight: '800', flex: 1, textAlign: 'center', marginHorizontal: 8 },
   modeBadge: {
@@ -1425,30 +1911,29 @@ const styles = StyleSheet.create({
 
   // ── Tool buttons ──
   toolBtnWrapper: { position: 'relative' },
-  toolBtnShadow: { position: 'absolute', top: 3, left: 3, right: -3, bottom: -3, borderRadius: 25 },
-  toolBtn: { width: 50, height: 50, borderRadius: 25, borderWidth: 3, justifyContent: 'center', alignItems: 'center' },
+  toolBtnShadow: { position: 'absolute', top: 3, left: 3, right: -3, bottom: -3, borderRadius: 22 },
+  toolBtn: { width: 44, height: 44, borderRadius: 22, borderWidth: 3, justifyContent: 'center', alignItems: 'center' },
   colorDot: { width: 28, height: 28, borderRadius: 14 },
   sizeBtn: { width: 34, height: 34, borderRadius: 8, borderWidth: 2.5, justifyContent: 'center', alignItems: 'center' },
 
   // ── Bottom bar ──
   bottomToolbar: {
-    position: 'absolute', bottom: 0, left: 0, right: 0,
-    paddingHorizontal: 20, paddingTop: 15,
-    backgroundColor: '#FFFDF9', borderTopWidth: 4, borderColor: '#000', zIndex: 100,
+    paddingHorizontal: 14, paddingTop: 6,
+    backgroundColor: '#FFFDF9', borderTopWidth: 3.5, borderColor: '#000', zIndex: 100,
   },
-  bottomActionsRow: { flexDirection: 'row', alignItems: 'center', gap: 15 },
+  bottomActionsRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   primaryActionWrapper: { position: 'relative', flex: 1 },
-  primaryActionShadow: { position: 'absolute', top: 4, left: 4, right: -4, bottom: -4, borderRadius: 12 },
-  primaryActionBtn: { flexDirection: 'row', height: 60, borderRadius: 12, borderWidth: 4, justifyContent: 'center', alignItems: 'center', gap: 10 },
-  primaryActionText: { fontSize: 18, fontWeight: '900' },
+  primaryActionShadow: { position: 'absolute', top: 3, left: 3, right: -3, bottom: -3, borderRadius: 12 },
+  primaryActionBtn: { flexDirection: 'row', height: 46, borderRadius: 12, borderWidth: 3.5, justifyContent: 'center', alignItems: 'center', gap: 8 },
+  primaryActionText: { fontSize: 16, fontWeight: '900' },
   secondaryActionWrapper: { position: 'relative' },
-  secondaryActionShadow: { position: 'absolute', top: 4, left: 4, right: -4, bottom: -4, borderRadius: 12 },
-  secondaryActionBtn: { width: 60, height: 60, borderRadius: 12, borderWidth: 4, justifyContent: 'center', alignItems: 'center' },
+  secondaryActionShadow: { position: 'absolute', top: 3, left: 3, right: -3, bottom: -3, borderRadius: 12 },
+  secondaryActionBtn: { width: 48, height: 46, borderRadius: 12, borderWidth: 3.5, justifyContent: 'center', alignItems: 'center' },
 
   // ── Floating restore ──
   iconBtnWrapper: { position: 'relative' },
-  iconBtnShadow: { position: 'absolute', top: 3, left: 3, right: -3, bottom: -3, borderRadius: 12 },
-  iconBtn: { width: 44, height: 44, borderRadius: 12, borderWidth: 3, justifyContent: 'center', alignItems: 'center' },
+  iconBtnShadow: { position: 'absolute', top: 3, left: 3, right: -3, bottom: -3, borderRadius: 10 },
+  iconBtn: { width: 38, height: 38, borderRadius: 10, borderWidth: 3, justifyContent: 'center', alignItems: 'center' },
 
   // ── Sticky notes ──
   notePinOuter: { position: 'absolute', zIndex: 500 },

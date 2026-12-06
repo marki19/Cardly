@@ -1,30 +1,90 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import {
   View, Text, ScrollView, Pressable, StyleSheet, ActivityIndicator,
-  RefreshControl, Dimensions,
+  RefreshControl, useWindowDimensions,
 } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { supabase } from '../lib/supabase';
 import { ThemePalette } from '../context/SettingsContext';
 
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
-
 interface DashboardStats {
   totalUsers: number;
   todayGenerations: number;
   providerStats: Record<string, { requests: number; failures: number }>;
-  totalCreditsDistributed: number;
+  totalCreditsGranted: number;
+  totalCreditsInSystem: number;
+}
+
+interface StatCardProps {
+  icon: keyof typeof Feather.glyphMap;
+  label: string;
+  value: number;
+  color: string;
+  width: number;
+  theme: ThemePalette;
+  onPress?: () => void;
+}
+
+function StatCard({ icon, label, value, color, width, theme, onPress }: StatCardProps) {
+  return (
+    <Pressable
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.statCard,
+        { width, backgroundColor: theme.primary, borderColor: theme.border },
+        pressed && onPress && { transform: [{ scale: 0.97 }] },
+      ]}
+    >
+      <View style={[styles.statCardShadow, { backgroundColor: theme.border }]} />
+      <View style={[styles.statIconWrap, { backgroundColor: color + '22' }]}>
+        <Feather name={icon} size={20} color={color} />
+      </View>
+      <Text style={[styles.statValue, { color: theme.text }]}>{value}</Text>
+      <Text style={[styles.statLabel, { color: theme.text + '88' }]}>{label}</Text>
+    </Pressable>
+  );
+}
+
+interface MenuButtonProps {
+  icon: keyof typeof Feather.glyphMap;
+  label: string;
+  color: string;
+  screen: 'ADMIN_USERS' | 'ADMIN_NOTIFY' | 'ADMIN_AI_USAGE';
+  theme: ThemePalette;
+  onNavigate: (screen: 'ADMIN_USERS' | 'ADMIN_NOTIFY' | 'ADMIN_AI_USAGE') => void;
+}
+
+function MenuButton({ icon, label, color, screen, theme, onNavigate }: MenuButtonProps) {
+  return (
+    <Pressable
+      onPress={() => onNavigate(screen)}
+      style={({ pressed }) => [
+        styles.menuButton,
+        { backgroundColor: theme.primary, borderColor: theme.border },
+        pressed && { transform: [{ scale: 0.97 }] },
+      ]}
+    >
+      <View style={[styles.menuBtnShadow, { backgroundColor: theme.border }]} />
+      <View style={[styles.menuIconWrap, { backgroundColor: color + '22' }]}>
+        <Feather name={icon} size={22} color={color} />
+      </View>
+      <Text style={[styles.menuLabel, { color: theme.text }]}>{label}</Text>
+      <Feather name="chevron-right" size={18} color={theme.text + '66'} />
+    </Pressable>
+  );
 }
 
 interface AdminDashboardScreenProps {
   theme: ThemePalette;
-  onNavigate: (screen: string) => void;
+  onNavigate: (screen: 'ADMIN_USERS' | 'ADMIN_NOTIFY' | 'ADMIN_AI_USAGE') => void;
   onBack: () => void;
 }
 
 export function AdminDashboardScreen({ theme, onNavigate, onBack }: AdminDashboardScreenProps) {
   const insets = useSafeAreaInsets();
+  const { width: windowWidth } = useWindowDimensions();
+  const statCardWidth = (windowWidth - 48) / 2;
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -45,45 +105,11 @@ export function AdminDashboardScreen({ theme, onNavigate, onBack }: AdminDashboa
     }
   }, []);
 
-  useEffect(() => { fetchStats(); }, [fetchStats]);
+  useEffect(() => {
+    void (async () => { await fetchStats(); })();
+  }, [fetchStats]);
 
   const onRefresh = () => { setRefreshing(true); fetchStats(); };
-
-  const StatCard = ({ icon, label, value, color, onPress }: any) => (
-    <Pressable
-      onPress={onPress}
-      style={({ pressed }) => [
-        styles.statCard,
-        { backgroundColor: theme.primary, borderColor: theme.border },
-        pressed && onPress && { transform: [{ scale: 0.97 }] },
-      ]}
-    >
-      <View style={[styles.statCardShadow, { backgroundColor: theme.border }]} />
-      <View style={[styles.statIconWrap, { backgroundColor: color + '22' }]}>
-        <Feather name={icon} size={20} color={color} />
-      </View>
-      <Text style={[styles.statValue, { color: theme.text }]}>{value}</Text>
-      <Text style={[styles.statLabel, { color: theme.text + '88' }]}>{label}</Text>
-    </Pressable>
-  );
-
-  const MenuButton = ({ icon, label, color, screen }: any) => (
-    <Pressable
-      onPress={() => onNavigate(screen)}
-      style={({ pressed }) => [
-        styles.menuButton,
-        { backgroundColor: theme.primary, borderColor: theme.border },
-        pressed && { transform: [{ scale: 0.97 }] },
-      ]}
-    >
-      <View style={[styles.menuBtnShadow, { backgroundColor: theme.border }]} />
-      <View style={[styles.menuIconWrap, { backgroundColor: color + '22' }]}>
-        <Feather name={icon} size={22} color={color} />
-      </View>
-      <Text style={[styles.menuLabel, { color: theme.text }]}>{label}</Text>
-      <Feather name="chevron-right" size={18} color={theme.text + '66'} />
-    </Pressable>
-  );
 
   if (loading) {
     return (
@@ -115,6 +141,8 @@ export function AdminDashboardScreen({ theme, onNavigate, onBack }: AdminDashboa
             label="Total Users"
             value={stats?.totalUsers || 0}
             color="#4ECDC4"
+            width={statCardWidth}
+            theme={theme}
             onPress={() => onNavigate('ADMIN_USERS')}
           />
           <StatCard
@@ -122,6 +150,8 @@ export function AdminDashboardScreen({ theme, onNavigate, onBack }: AdminDashboa
             label="Today's Generations"
             value={stats?.todayGenerations || 0}
             color="#FFD166"
+            width={statCardWidth}
+            theme={theme}
             onPress={() => onNavigate('ADMIN_AI_USAGE')}
           />
           <StatCard
@@ -129,13 +159,17 @@ export function AdminDashboardScreen({ theme, onNavigate, onBack }: AdminDashboa
             label="Providers Active"
             value={Object.keys(stats?.providerStats || {}).length}
             color="#FF6B8B"
+            width={statCardWidth}
+            theme={theme}
             onPress={() => onNavigate('ADMIN_AI_USAGE')}
           />
           <StatCard
             icon="credit-card"
             label="Credits In System"
-            value={stats?.totalCreditsDistributed || 0}
+            value={stats?.totalCreditsInSystem || 0}
             color="#B8E986"
+            width={statCardWidth}
+            theme={theme}
           />
         </View>
 
@@ -143,7 +177,7 @@ export function AdminDashboardScreen({ theme, onNavigate, onBack }: AdminDashboa
         {stats?.providerStats && Object.keys(stats.providerStats).length > 0 && (
           <View style={[styles.section, { backgroundColor: theme.primary, borderColor: theme.border }]}>
             <View style={[styles.sectionShadow, { backgroundColor: theme.border }]} />
-            <Text style={[styles.sectionTitle, { color: theme.text }]}>Today's Provider Usage</Text>
+            <Text style={[styles.sectionTitle, { color: theme.text }]}>{"Today's Provider Usage"}</Text>
             {Object.entries(stats.providerStats).map(([provider, data]) => (
               <View key={provider} style={styles.providerRow}>
                 <Text style={[styles.providerName, { color: theme.text }]}>{provider}</Text>
@@ -160,9 +194,9 @@ export function AdminDashboardScreen({ theme, onNavigate, onBack }: AdminDashboa
 
         {/* Quick Actions */}
         <Text style={[styles.quickActionsTitle, { color: theme.text }]}>Quick Actions</Text>
-        <MenuButton icon="users" label="Manage Users" color="#4ECDC4" screen="ADMIN_USERS" />
-        <MenuButton icon="bell" label="Send Notification" color="#FFD166" screen="ADMIN_NOTIFY" />
-        <MenuButton icon="bar-chart-2" label="AI Usage Analytics" color="#FF6B8B" screen="ADMIN_AI_USAGE" />
+        <MenuButton icon="users" label="Manage Users" color="#4ECDC4" screen="ADMIN_USERS" theme={theme} onNavigate={onNavigate} />
+        <MenuButton icon="bell" label="Send Notification" color="#FFD166" screen="ADMIN_NOTIFY" theme={theme} onNavigate={onNavigate} />
+        <MenuButton icon="bar-chart-2" label="AI Usage Analytics" color="#FF6B8B" screen="ADMIN_AI_USAGE" theme={theme} onNavigate={onNavigate} />
 
         <View style={{ height: 100 }} />
       </ScrollView>
@@ -185,7 +219,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between', marginBottom: 20,
   },
   statCard: {
-    width: (SCREEN_WIDTH - 48) / 2, borderRadius: 16, borderWidth: 2.5,
+    borderRadius: 16, borderWidth: 2.5,
     padding: 16, marginBottom: 12, position: 'relative',
   },
   statCardShadow: {

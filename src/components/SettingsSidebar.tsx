@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useState } from 'react';
 import { View, Text, StyleSheet, Pressable, ScrollView, Animated, useWindowDimensions } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { supabase } from '../lib/supabase';
@@ -14,7 +14,9 @@ interface SettingsSidebarProps {
 
 export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({ isOpen, isAdmin, onClose, onSelectPane }) => {
   const { width: SCREEN_WIDTH } = useWindowDimensions();
-  const sidebarAnim = useRef(new Animated.Value(isOpen ? 1 : 0)).current;
+  // State, not a ref: the animated value is read during render to build the
+  // interpolations below, which a ref may not be.
+  const [sidebarAnim] = useState(() => new Animated.Value(isOpen ? 1 : 0));
 
   useEffect(() => {
     Animated.timing(sidebarAnim, {

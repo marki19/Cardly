@@ -10,3 +10,12 @@ supabase/
 docs/
 .agents/
 .vscode/
+
+# Native build outputs contain absolute local paths; regenerate on the worker
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/app/.cxx/
+android/local.properties
+android/*.log

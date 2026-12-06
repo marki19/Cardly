@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { View, Text, StyleSheet, Pressable, ScrollView, TextInput, KeyboardAvoidingView, Platform, ActivityIndicator } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { supabase } from '../lib/supabase';
@@ -17,21 +17,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({ conversationId, otherUse
   const [isLoading, setIsLoading] = useState(true);
   const [userId, setUserId] = useState('');
 
-  useEffect(() => {
-    fetchMessages();
-    const subscription = supabase
-      .channel(`chat:${conversationId}`)
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', filter: `conversation_id=eq.${conversationId}` }, payload => {
-        setMessages(prev => [...prev, payload.new]);
-      })
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(subscription);
-    };
-  }, [conversationId]);
-
-  const fetchMessages = async () => {
+  const fetchMessages = useCallback(async () => {
     const { data: { session } } = await supabase.auth.getSession();
     if (session) setUserId(session.user.id);
 
@@ -42,24 +28,48 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({ conversationId, otherUse
       .order('created_at', { ascending: true });
 
     if (!error && data) {
-      setMessages(data);
+      // Merge instead of replace: a realtime message can land while this
+      // request is in flight, and replacing would drop it.
+      setMessages(prev => {
+        const seen = new Set(data.map((m: any) => m.id));
+        return [...data, ...prev.filter((m: any) => !seen.has(m.id))];
+      });
     }
     setIsLoading(false);
-  };
+  }, [conversationId]);
+
+  useEffect(() => {
+    void (async () => { await fetchMessages(); })();
+    const subscription = supabase
+      .channel(`chat:${conversationId}`)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', filter: `conversation_id=eq.${conversationId}` }, payload => {
+        setMessages(prev => [...prev, payload.new]);
+      })
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(subscription);
+    };
+  }, [conversationId, fetchMessages]);
 
   const handleSend = async () => {
-    if (!newMessage.trim()) return;
-    try {
-      await supabase.from('messages').insert({
-        conversation_id: conversationId,
-        sender_id: userId,
-        content: newMessage.trim(),
-        attachment_type: 'none'
-      });
-      setNewMessage('');
-    } catch (e) {
-      console.error(e);
+    const body = newMessage.trim();
+    if (!body || !userId) return;
+
+    const { error } = await supabase.from('messages').insert({
+      conversation_id: conversationId,
+      sender_id: userId,
+      content: body,
+      attachment_type: 'none'
+    });
+
+    // Keep the text on screen when the insert fails, so a dropped send is
+    // recoverable instead of silently disappearing.
+    if (error) {
+      console.error('Message send failed', error);
+      return;
     }
+    setNewMessage('');
   };
 
   const renderMessage = (msg: any) => {

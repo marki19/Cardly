@@ -6,16 +6,29 @@
   "build": {
     "development": {
       "developmentClient": true,
-      "distribution": "internal"
+      "distribution": "internal",
+      "env": {
+        "EXPO_PUBLIC_SUPABASE_URL": "https://shjjqllwwqacjuszrlkw.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InNoampxbGx3d3FhY2p1c3pybGt3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTAyNDM0NjEsImV4cCI6MjEwNTgxOTQ2MX0.r0r9FnSkiZf6wlutwuYe3k8lity_LvAuyN1Evbr5mDA"
+      }
     },
     "preview": {
       "distribution": "internal",
+      "env": {
+        "EXPO_PUBLIC_SUPABASE_URL": "https://shjjqllwwqacjuszrlkw.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InNoampxbGx3d3FhY2p1c3pybGt3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTAyNDM0NjEsImV4cCI6MjEwNTgxOTQ2MX0.r0r9FnSkiZf6wlutwuYe3k8lity_LvAuyN1Evbr5mDA"
+      },
       "android": {
         "buildType": "apk",
         "gradleCommand": ":app:assembleRelease -PreactNativeArchitectures=arm64-v8a,x86_64"
       }
     },
-    "production": {}
+    "production": {
+      "env": {
+        "EXPO_PUBLIC_SUPABASE_URL": "https://shjjqllwwqacjuszrlkw.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InNoampxbGx3d3FhY2p1c3pybGt3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTAyNDM0NjEsImV4cCI6MjEwNTgxOTQ2MX0.r0r9FnSkiZf6wlutwuYe3k8lity_LvAuyN1Evbr5mDA"
+      }
+    }
   },
   "submit": {
     "production": {}

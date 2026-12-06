@@ -26,12 +26,47 @@ export function ProfileScreen({ theme, session, onLogout, onBack }: ProfileScree
   const avatarUrl = session?.user?.user_metadata?.avatar_url;
 
   useEffect(() => {
-    // In a real app, we would fetch stats from Supabase
-    setStats({
-      cardsMastered: 142,
-      reviewSessions: 28,
-    });
-  }, []);
+    let cancelled = false;
+
+    const loadStats = async () => {
+      const userId = session?.user?.id;
+      if (!userId) {
+        if (!cancelled) setStats({ cardsMastered: 0, reviewSessions: 0 });
+        return;
+      }
+
+      try {
+        // Cards the user has progress recorded for
+        const { count: mastered, error: masteredError } = await supabase
+          .from('user_progress')
+          .select('*', { count: 'exact', head: true })
+          .eq('user_id', userId);
+
+        if (masteredError) console.warn('Failed to load mastered cards:', masteredError.message);
+
+        // Each flashcard generation costs one credit and logs a 'usage' transaction
+        const { count: sessions, error: sessionsError } = await supabase
+          .from('credit_transactions')
+          .select('*', { count: 'exact', head: true })
+          .eq('user_id', userId)
+          .eq('type', 'usage');
+
+        if (sessionsError) console.warn('Failed to load review sessions:', sessionsError.message);
+
+        if (!cancelled) {
+          setStats({
+            cardsMastered: mastered ?? 0,
+            reviewSessions: sessions ?? 0,
+          });
+        }
+      } catch (error) {
+        console.warn('Failed to load profile stats:', error);
+      }
+    };
+
+    loadStats();
+    return () => { cancelled = true; };
+  }, [session?.user?.id]);
 
   const handleLogout = async () => {
     setLoading(true);

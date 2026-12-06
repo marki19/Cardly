@@ -5,11 +5,11 @@
     "version": "1.0.0",
     "scheme": "cardly",
     "orientation": "default",
-    "icon": "./assets/splash.jpg",
+    "icon": "./assets/icon.png",
     "splash": {
-      "image": "./assets/splash.jpg",
+      "image": "./assets/adaptive-icon.png",
       "resizeMode": "contain",
-      "backgroundColor": "#ffffff"
+      "backgroundColor": "#FFFDF9"
     },
     "userInterfaceStyle": "light",
     "ios": {
@@ -18,14 +18,14 @@
     "android": {
       "softwareKeyboardLayoutMode": "pan",
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/splash.jpg"
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#FFFDF9"
       },
       "predictiveBackGestureEnabled": false,
       "package": "com.geyyb.cardly"
     },
     "web": {
-      "favicon": "./assets/splash.jpg"
+      "favicon": "./assets/icon.png"
     },
     "extra": {
       "eas": {
@@ -34,7 +34,17 @@
     },
     "owner": "geyyb",
     "plugins": [
-      "expo-web-browser"
+      "expo-web-browser",
+      "expo-secure-store",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/adaptive-icon.png",
+          "imageWidth": 220,
+          "resizeMode": "contain",
+          "backgroundColor": "#FFFDF9"
+        }
+      ]
     ]
   }
 }

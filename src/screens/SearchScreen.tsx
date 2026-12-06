@@ -19,21 +19,71 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ theme, onOpenChat })
   const [isLoadingRequests, setIsLoadingRequests] = useState(true);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
 
-  useEffect(() => {
-    fetchInitialData();
-  }, []);
-
-  useEffect(() => {
-    const delayDebounceFn = setTimeout(() => {
-      if (searchQuery.trim().length >= 2) {
-        performSearch();
+  // Functions declared before useEffects to satisfy React Compiler immutability rules
+  const respondToRequest = async (requestId: string, senderId: string, accept: boolean) => {
+    if (!currentUserId) return;
+    try {
+      if (accept) {
+        await supabase.from('friend_requests').update({ status: 'accepted' }).eq('id', requestId);
+        
+        // Determine user1 and user2 for the friends table check constraint
+        const user1_id = currentUserId < senderId ? currentUserId : senderId;
+        const user2_id = currentUserId < senderId ? senderId : currentUserId;
+        
+        await supabase.from('friends').insert({ user1_id, user2_id });
+        setFriends(prev => [...prev, senderId]);
       } else {
-        setSearchResults([]);
+        await supabase.from('friend_requests').update({ status: 'rejected' }).eq('id', requestId);
       }
-    }, 500);
+      
+      setFriendRequests(prev => prev.filter(req => req.id !== requestId));
+    } catch (e) {
+      console.error(e);
+      Alert.alert("Error", "Failed to respond to request.");
+    }
+  };
 
-    return () => clearTimeout(delayDebounceFn);
-  }, [searchQuery]);
+  const getActionButton = (user: any) => {
+    if (friends.includes(user.id)) {
+      return (
+        <Pressable 
+          style={({pressed}) => [styles.actionBtn, { backgroundColor: theme.primary, borderColor: theme.border }, pressed && { transform: [{translateY: 2}] }]}
+          onPress={() => onOpenChat(user.id, user)}
+        >
+          <Feather name="message-circle" size={18} color={theme.text} />
+          <Text style={[styles.actionBtnText, { color: theme.text }]}>Message</Text>
+        </Pressable>
+      );
+    }
+    
+    // If they sent US a request, tell them to check the requests section
+    const hasIncoming = friendRequests.some(req => req.sender_id === user.id);
+    if (hasIncoming) {
+      return (
+        <View style={[styles.statusBadge, { backgroundColor: '#FFF5E6', borderColor: '#FFB84D' }]}>
+          <Text style={[styles.statusText, { color: '#B37400' }]}>Pending Incoming</Text>
+        </View>
+      );
+    }
+
+    if (pendingSent.includes(user.id)) {
+      return (
+        <View style={[styles.statusBadge, { backgroundColor: '#F0F0F0', borderColor: '#CCC' }]}>
+          <Text style={[styles.statusText, { color: '#666' }]}>Request Sent</Text>
+        </View>
+      );
+    }
+
+    return (
+      <Pressable 
+        style={({pressed}) => [styles.actionBtn, { backgroundColor: '#4ECDC4', borderColor: theme.border }, pressed && { transform: [{translateY: 2}] }]}
+        onPress={() => sendFriendRequest(user.id)}
+      >
+        <Feather name="user-plus" size={18} color="#000" />
+        <Text style={[styles.actionBtnText, { color: '#000' }]}>Add</Text>
+      </Pressable>
+    );
+  };
 
   const fetchInitialData = async () => {
     try {
@@ -118,76 +168,28 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ theme, onOpenChat })
       if (e.code === '23505') {
          Alert.alert("Notice", "Friend request already exists.");
          setPendingSent(prev => [...prev, receiverId]);
-      } else {
+       } else {
          Alert.alert("Error", "Failed to send request.");
-      }
+       }
     }
   };
 
-  const respondToRequest = async (requestId: string, senderId: string, accept: boolean) => {
-    if (!currentUserId) return;
-    try {
-      if (accept) {
-        await supabase.from('friend_requests').update({ status: 'accepted' }).eq('id', requestId);
-        
-        // Determine user1 and user2 for the friends table check constraint
-        const user1_id = currentUserId < senderId ? currentUserId : senderId;
-        const user2_id = currentUserId < senderId ? senderId : currentUserId;
-        
-        await supabase.from('friends').insert({ user1_id, user2_id });
-        setFriends(prev => [...prev, senderId]);
+  // useEffects declared AFTER function definitions (immutability requirement)
+  useEffect(() => {
+    (async () => { await fetchInitialData(); })();
+  }, []);
+
+  useEffect(() => {
+    const delayDebounceFn = setTimeout(() => {
+      if (searchQuery.trim().length >= 2) {
+        (async () => { await performSearch(); })();
       } else {
-        await supabase.from('friend_requests').update({ status: 'rejected' }).eq('id', requestId);
+        setSearchResults([]);
       }
-      
-      setFriendRequests(prev => prev.filter(req => req.id !== requestId));
-    } catch (e) {
-      console.error(e);
-      Alert.alert("Error", "Failed to respond to request.");
-    }
-  };
+    }, 500);
 
-  const getActionButton = (user: any) => {
-    if (friends.includes(user.id)) {
-      return (
-        <Pressable 
-          style={({pressed}) => [styles.actionBtn, { backgroundColor: theme.primary, borderColor: theme.border }, pressed && { transform: [{translateY: 2}] }]}
-          onPress={() => onOpenChat(user.id, user)}
-        >
-          <Feather name="message-circle" size={18} color={theme.text} />
-          <Text style={[styles.actionBtnText, { color: theme.text }]}>Message</Text>
-        </Pressable>
-      );
-    }
-    
-    // If they sent US a request, tell them to check the requests section
-    const hasIncoming = friendRequests.some(req => req.sender_id === user.id);
-    if (hasIncoming) {
-      return (
-        <View style={[styles.statusBadge, { backgroundColor: '#FFF5E6', borderColor: '#FFB84D' }]}>
-          <Text style={[styles.statusText, { color: '#B37400' }]}>Pending Incoming</Text>
-        </View>
-      );
-    }
-
-    if (pendingSent.includes(user.id)) {
-      return (
-        <View style={[styles.statusBadge, { backgroundColor: '#F0F0F0', borderColor: '#CCC' }]}>
-          <Text style={[styles.statusText, { color: '#666' }]}>Request Sent</Text>
-        </View>
-      );
-    }
-
-    return (
-      <Pressable 
-        style={({pressed}) => [styles.actionBtn, { backgroundColor: '#4ECDC4', borderColor: theme.border }, pressed && { transform: [{translateY: 2}] }]}
-        onPress={() => sendFriendRequest(user.id)}
-      >
-        <Feather name="user-plus" size={18} color="#000" />
-        <Text style={[styles.actionBtnText, { color: '#000' }]}>Add</Text>
-      </Pressable>
-    );
-  };
+    return () => clearTimeout(delayDebounceFn);
+  }, [searchQuery]);
 
   return (
     <View style={[styles.container, { backgroundColor: theme.primary }]}>

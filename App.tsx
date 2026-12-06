@@ -529,7 +529,7 @@ function MainApp({ session }: { session: Session }) {
     <Modal visible={isFolderOptionsOpen} transparent animationType="fade">
       <Pressable style={styles.modalOverlay} onPress={() => setIsFolderOptionsOpen(false)}>
         <View style={styles.modalContent} onStartShouldSetResponder={() => true}>
-          <Text style={styles.modalTitle}>Options for '{folderToEdit?.title}'</Text>
+          <Text style={styles.modalTitle}>{`Options for '${folderToEdit?.title}'`}</Text>
           
           <View style={{ position: 'relative', marginBottom: 15 }}>
              <View style={styles.addBtnShadow} />
@@ -589,7 +589,7 @@ function MainApp({ session }: { session: Session }) {
     <Modal visible={isFileOptionsOpen} transparent animationType="fade">
       <Pressable style={styles.modalOverlay} onPress={() => setIsFileOptionsOpen(false)}>
         <View style={styles.modalContent} onStartShouldSetResponder={() => true}>
-          <Text style={styles.modalTitle}>Options for '{fileToEdit?.name}'</Text>
+          <Text style={styles.modalTitle}>{`Options for '${fileToEdit?.name}'`}</Text>
           
           <View style={{ position: 'relative', marginBottom: 15 }}>
              <View style={styles.addBtnShadow} />
@@ -1114,7 +1114,7 @@ function MainApp({ session }: { session: Session }) {
         
         {screen === 'STREAK_DETAIL' && (
           <View style={[StyleSheet.absoluteFill, { zIndex: 50, backgroundColor: currentTheme.primary }]}>
-            <StreakDetailScreen theme={currentTheme} onClose={() => setScreen('TOKENS')} />
+            <StreakDetailScreen theme={currentTheme} streak={streakData} onClose={() => setScreen('TOKENS')} />
           </View>
         )}
         {screen === 'SETTINGS' && activeSettingsPane && (

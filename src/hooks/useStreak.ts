@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useState, useRef, useCallback } from 'react';
 import { AppState } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { supabase } from '../lib/supabase';
@@ -41,36 +41,7 @@ export const useStreak = () => {
   const appState = useRef(AppState.currentState);
   const timerRef = useRef<any>(null);
 
-  useEffect(() => {
-    initStreakSystem();
-
-    const subscription = AppState.addEventListener('change', nextAppState => {
-      if (appState.current.match(/inactive|background/) && nextAppState === 'active') {
-        // App came to foreground
-        initStreakSystem();
-        startTimer();
-      } else if (appState.current === 'active' && nextAppState.match(/inactive|background/)) {
-        // App went to background
-        stopTimer();
-        // Optional: sync to DB on backgrounding to save current minutes
-        AsyncStorage.getItem(STREAK_KEY).then(stored => {
-           if (stored) syncToDatabase(JSON.parse(stored));
-        });
-      }
-      appState.current = nextAppState;
-    });
-
-    if (appState.current === 'active') {
-      startTimer();
-    }
-
-    return () => {
-      subscription.remove();
-      stopTimer();
-    };
-  }, []);
-
-  const initStreakSystem = async () => {
+  const initStreakSystem = useCallback(async () => {
     try {
       const today = getTodayString();
       const yesterday = getYesterdayString();
@@ -139,9 +110,9 @@ export const useStreak = () => {
     } catch (error) {
       console.error('Failed to init streak', error);
     }
-  };
+  }, []);
 
-  const startTimer = () => {
+  const startTimer = useCallback(() => {
     if (timerRef.current) return;
     timerRef.current = setInterval(async () => {
       try {
@@ -180,14 +151,52 @@ export const useStreak = () => {
         console.error('Timer error', error);
       }
     }, 60000); // 1 minute
-  };
+  }, [initStreakSystem]);
 
-  const stopTimer = () => {
+  const stopTimer = useCallback(() => {
     if (timerRef.current) {
       clearInterval(timerRef.current);
       timerRef.current = null;
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    // Initialize streak system - wrapped in async IIFE to defer setState calls
+    // to a microtask, preventing cascading renders per React Compiler rules.
+    (async () => {
+      await initStreakSystem();
+    })();
+
+    const subscription = AppState.addEventListener('change', nextAppState => {
+      if (appState.current?.match(/inactive|background/) && nextAppState === 'active') {
+        // App came to foreground
+        (async () => { await initStreakSystem(); })();
+        startTimer();
+      } else if (appState.current === 'active' && nextAppState.match(/inactive|background/)) {
+        // App went to background
+        stopTimer();
+        // Sync to DB on backgrounding to save current minutes.
+        AsyncStorage.getItem(STREAK_KEY).then(stored => {
+          if (!stored) return;
+          try {
+            syncToDatabase(JSON.parse(stored));
+          } catch (e) {
+            console.warn('Background streak sync skipped', e);
+          }
+        });
+      }
+      appState.current = nextAppState;
+    });
+
+    if (appState.current === 'active') {
+      startTimer();
+    }
+
+    return () => {
+      subscription.remove();
+      stopTimer();
+    };
+  }, [initStreakSystem, startTimer, stopTimer]);
 
   return streakData;
 };

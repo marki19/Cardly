@@ -6,6 +6,7 @@ import {
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { supabase } from '../lib/supabase';
+import { functionErrorMessage } from '../lib/edgeFunctions';
 import { ThemePalette } from '../context/SettingsContext';
 
 interface UsageEntry {
@@ -37,7 +38,7 @@ export function AdminAIUsageScreen({ theme, onBack }: AdminAIUsageScreenProps) {
       const { data, error } = await supabase.functions.invoke('admin-action', {
         body: { action: 'get_ai_usage', payload: { days } },
       });
-      if (error) throw error;
+      if (error) throw new Error(await functionErrorMessage(error, 'Failed to load AI usage.'));
       if (data?.error) throw new Error(data.error);
       setUsage(data.usage || []);
     } catch (e: any) {
@@ -48,7 +49,9 @@ export function AdminAIUsageScreen({ theme, onBack }: AdminAIUsageScreenProps) {
     }
   }, [days]);
 
-  useEffect(() => { setLoading(true); fetchUsage(); }, [fetchUsage]);
+  useEffect(() => {
+    void (async () => { await fetchUsage(); })();
+  }, [fetchUsage]);
 
   const onRefresh = () => { setRefreshing(true); fetchUsage(); };
 

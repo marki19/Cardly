@@ -6,6 +6,7 @@ import {
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { supabase } from '../lib/supabase';
+import { functionErrorMessage } from '../lib/edgeFunctions';
 import { ThemePalette } from '../context/SettingsContext';
 
 interface AdminNotifyScreenProps {
@@ -45,7 +46,7 @@ export function AdminNotifyScreen({ theme, onBack }: AdminNotifyScreenProps) {
               const { data, error } = await supabase.functions.invoke('send-notification', {
                 body: { title: title.trim(), body: body.trim(), audience },
               });
-              if (error) throw error;
+              if (error) throw new Error(await functionErrorMessage(error, 'Failed to send notification.'));
               if (data?.error) throw new Error(data.error);
               
               setSent({ count: data.sent || 0, title: title.trim() });
@@ -82,7 +83,7 @@ export function AdminNotifyScreen({ theme, onBack }: AdminNotifyScreenProps) {
           <View style={[styles.successBanner, { backgroundColor: '#B8E98622', borderColor: '#B8E986' }]}>
             <Feather name="check-circle" size={18} color="#B8E986" />
             <Text style={[styles.successText, { color: '#B8E986' }]}>
-              "{sent.title}" sent to {sent.count} device{sent.count !== 1 ? 's' : ''}!
+              {`"${sent.title}" sent to ${sent.count} device${sent.count !== 1 ? 's' : ''}!`}
             </Text>
             <Pressable onPress={() => setSent(null)}>
               <Feather name="x" size={16} color="#B8E986" />

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { View, Text, StyleSheet, Pressable, ScrollView, Dimensions, ActivityIndicator, Alert } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { supabase } from '../lib/supabase';
@@ -12,47 +12,6 @@ interface InboxScreenProps {
 export const InboxScreen: React.FC<InboxScreenProps> = ({ theme, onOpenChat }) => {
   const [conversations, setConversations] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-
-  useEffect(() => {
-    fetchConversations();
-  }, []);
-
-  const fetchConversations = async () => {
-    try {
-      setIsLoading(true);
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session) return;
-      
-      const { data, error } = await supabase
-        .from('conversations')
-        .select(`
-          id,
-          last_message_at,
-          user1:user1_id ( id, display_name, username ),
-          user2:user2_id ( id, display_name, username )
-        `)
-        .order('last_message_at', { ascending: false });
-
-      if (error) throw error;
-
-      // Format data: identify the "other user" for the current logged-in user
-      const formatted = data.map(conv => {
-        const isUser1 = (conv.user1 as any).id === session.user.id;
-        const otherUser = isUser1 ? (conv.user2 as any) : (conv.user1 as any);
-        return {
-          id: conv.id,
-          otherUser,
-          lastMessageAt: conv.last_message_at
-        };
-      });
-
-      setConversations(formatted);
-    } catch (error) {
-      console.error('Error fetching conversations:', error);
-    } finally {
-      setIsLoading(false);
-    }
-  };
 
   const deleteConversation = async (convId: string) => {
     try {
@@ -74,6 +33,49 @@ export const InboxScreen: React.FC<InboxScreenProps> = ({ theme, onOpenChat }) =
       ]
     );
   };
+
+  // Function MUST be declared before useEffect that calls it (React Compiler immutability rule)
+  const fetchConversations = useCallback(async () => {
+    try {
+      setIsLoading(true);
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) return;
+      
+      const { data, error } = await supabase
+        .from('conversations')
+        .select(`
+          id,
+          last_message_at,
+          user1:user1_id ( id, display_name, username ),
+          user2:user2_id ( id, display_name, username )
+        `)
+        .order('last_message_at', { ascending: false });
+
+      if (error) throw error;
+
+      // Format data: identify the "other user" for the current logged-in user
+      const formatted = (data ?? []).map(conv => {
+        const isUser1 = (conv.user1 as any)?.id === session.user.id;
+        const otherUser = isUser1 ? (conv.user2 as any) : (conv.user1 as any);
+        return {
+          id: conv.id,
+          otherUser,
+          lastMessageAt: conv.last_message_at
+        };
+      });
+
+      setConversations(formatted);
+    } catch (error) {
+      console.error('Error fetching conversations:', error);
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
+  // useEffect MUST come after function declarations
+  useEffect(() => {
+    (async () => { await fetchConversations(); })();
+  }, [fetchConversations]);
 
   return (
     <View style={[styles.container, { backgroundColor: theme.primary }]}>
@@ -102,17 +104,14 @@ export const InboxScreen: React.FC<InboxScreenProps> = ({ theme, onOpenChat }) =
                 pressed && { transform: [{scale: 0.98}] }
               ]}
               onPress={() => onOpenChat(conv.id, conv.otherUser)}
-              onLongPress={() => handleLongPress(conv.id, conv.otherUser.display_name || conv.otherUser.username)}
+              onLongPress={() => handleLongPress(conv.id, conv.otherUser?.display_name || conv.otherUser?.username || 'Unknown User')}
             >
               <View style={styles.avatar}>
                 <Feather name="user" size={20} color="#000" />
               </View>
               <View style={styles.convDetails}>
                 <Text style={[styles.convName, { color: theme.text }]}>
-                  {conv.otherUser.display_name || conv.otherUser.username || 'Unknown User'}
-                </Text>
-                <Text style={[styles.convPreview, { color: theme.textSecondary }]}>
-                  Tap to view messages...
+                  {conv.otherUser?.display_name || conv.otherUser?.username || 'Unknown User'}
                 </Text>
               </View>
             </Pressable>
@@ -175,8 +174,4 @@ const styles = StyleSheet.create({
     fontWeight: '900',
     marginBottom: 4,
   },
-  convPreview: {
-    fontSize: 14,
-    fontWeight: '600',
-  }
 });
